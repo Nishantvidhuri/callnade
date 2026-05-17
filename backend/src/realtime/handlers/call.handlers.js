@@ -491,6 +491,50 @@ export function registerCallHandlers(io, socket) {
     await endCall(io, callId, 'hangup');
   });
 
+  // Tear down any call this user was in when their socket drops.
+  // Without this, closing the browser mid-call never runs endCall(),
+  // so the `busy:{userId}` Redis key is stranded for its full 6h TTL
+  // and the creator shows "busy" long after the call is over — and
+  // the peer is left frozen on a dead call screen.
+  //
+  // A grace period absorbs Socket.IO reconnects (network blips): we
+  // only end the call if, GRACE ms later, the user still has no
+  // connected socket. A quick reconnect leaves the call untouched.
+  socket.on('disconnect', () => {
+    const myId = String(socket.user.id);
+    const affected = [];
+    for (const [callId, c] of calls) {
+      if (myId === String(c.callerId) || myId === String(c.calleeId)) {
+        affected.push(callId);
+      }
+    }
+    if (!affected.length) return;
+
+    const GRACE_MS = 15_000;
+    setTimeout(async () => {
+      let reconnected = false;
+      try {
+        const sockets = await io.in(userRoom(myId)).fetchSockets();
+        reconnected = sockets.length > 0;
+      } catch {
+        // fetchSockets failed — fall through and end the call(s);
+        // better to clean up than to strand a busy flag.
+      }
+      if (reconnected) return; // they came back — leave the call alone
+
+      for (const callId of affected) {
+        const c = calls.get(callId);
+        if (!c || c.ending) continue; // already torn down
+        io.to(room(callId)).emit('call:ended', { callId, reason: 'peer_disconnected' });
+        io.to(userRoom(c.callerId)).emit('call:ended', { callId });
+        io.to(userRoom(c.calleeId)).emit('call:ended', { callId });
+        await endCall(io, callId, 'peer_disconnected').catch((err) =>
+          logger.error({ err, callId }, 'disconnect-driven endCall failed'),
+        );
+      }
+    }, GRACE_MS);
+  });
+
   // ─── Admin spectator (silent moderation join) ────────────────────────────
   // Admins can subscribe to an active call's video feeds without becoming a
   // speaker. The two existing parties open extra send-only RTCPeerConnections

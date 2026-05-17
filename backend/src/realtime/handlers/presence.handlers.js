@@ -122,11 +122,28 @@ export function registerPresenceHandlers(io, socket) {
 
   socket.on('disconnect', async () => {
     clearInterval(ping);
-    await redis.del(key);
+    // A user can hold several sockets at once — multiple tabs, a phone
+    // + a laptop, or the brief overlap during a Socket.IO reconnect
+    // where the fresh socket connects before the stale one's
+    // `disconnect` fires. They all share the one `presence:{userId}`
+    // key, so deleting it on the FIRST disconnect would flicker the
+    // user offline while another socket is still very much alive.
+    // Only drop the key once this was genuinely their last socket.
+    let stillConnected = false;
+    try {
+      const sockets = await io.in(key.replace('presence:', 'user:')).fetchSockets();
+      stillConnected = sockets.length > 0;
+    } catch {
+      // fetchSockets failed (adapter hiccup) — fail toward "offline"
+      // so we never strand a ghost-online user.
+    }
+    if (!stillConnected) {
+      await redis.del(key).catch(() => {});
+    }
     // Note: we do NOT clear `busy` here. If the user is mid-call, the
     // call state is the source of truth — they're still busy from
-    // their peer's perspective. endCall() will clear it. A truly
-    // abandoned busy key falls off via its 6h TTL.
+    // their peer's perspective. endCall() (including the new
+    // disconnect-driven teardown in call.handlers.js) clears it.
     broadcastStatus(io, userId).catch(() => {});
   });
 }
