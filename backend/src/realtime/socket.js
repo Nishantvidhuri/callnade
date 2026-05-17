@@ -6,8 +6,15 @@ import { logger } from '../config/logger.js';
 import { verifyAccess } from '../utils/jwt.js';
 import { User } from '../models/user.model.js';
 import { registerCallHandlers } from './handlers/call.handlers.js';
-import { registerPresenceHandlers } from './handlers/presence.handlers.js';
 import { registerChatHandlers } from './handlers/chat.handlers.js';
+
+// Singleton handle to the Socket.IO server so non-socket code (e.g.
+// the admin service flipping a user's online toggle) can broadcast
+// `presence:update` events without threading `io` through every call.
+let ioInstance = null;
+export function getIO() {
+  return ioInstance;
+}
 
 export function attachSocketServer(httpServer) {
   const TUNNEL_HOST_RE = /(?:^|\.)(ngrok-free\.app|ngrok\.app|ngrok\.io|trycloudflare\.com|loca\.lt)$/i;
@@ -28,6 +35,7 @@ export function attachSocketServer(httpServer) {
   });
 
   io.adapter(createAdapter(redisPub, redisSub));
+  ioInstance = io;
 
   io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token;
@@ -53,7 +61,9 @@ export function attachSocketServer(httpServer) {
   io.on('connection', (socket) => {
     socket.join(`user:${socket.user.id}`);
     logger.debug({ userId: socket.user.id }, 'socket connected');
-    registerPresenceHandlers(io, socket);
+    // Presence is no longer socket-driven — online status comes from
+    // the `alwaysOnline` toggle (see presence.handlers.js). The socket
+    // is still used for calls/chat, just not for online detection.
     registerCallHandlers(io, socket);
     registerChatHandlers(io, socket);
   });

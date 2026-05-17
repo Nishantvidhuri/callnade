@@ -286,25 +286,16 @@ export async function listMutuals(userId, { limit = 50 } = {}) {
 }
 
 async function getAllOnlineIds() {
-  const seen = new Set();
-  // Real connected sockets, via the presence:* keys.
-  let cursor = '0';
-  do {
-    const [next, batch] = await redis.scan(cursor, 'MATCH', 'presence:*', 'COUNT', 200);
-    cursor = next;
-    for (const key of batch) seen.add(key.replace(/^presence:/, ''));
-  } while (cursor !== '0');
-  // Sticky-online creators (alwaysOnline: true) — show up in the
-  // Online rail regardless of whether their browser is connected.
-  for (const id of await getAlwaysOnlineIds()) seen.add(id);
-  return Array.from(seen);
+  // Online is fully toggle-driven now — the set of "online" users is
+  // exactly the set whose `alwaysOnline` flag is on. No socket scan.
+  return getAlwaysOnlineIds();
 }
 
 export async function listOnline({ limit = 24, excludeUserId, adult = false } = {}) {
   const ids = (await getAllOnlineIds()).filter((id) => id !== String(excludeUserId));
   if (!ids.length) return { items: [] };
-  // Only providers (creators) appear in "Online now" — regular users and
-  // admins are hidden even when their socket is connected. Deleted accounts
+  // Only providers (creators) appear in "Online now" — regular users
+  // and admins are hidden even with the toggle on. Deleted accounts
   // are also hidden. Segmented by isAdult so the 18+ tab only sees 18+
   // creators and vice versa.
   const users = await User.find({
@@ -312,12 +303,6 @@ export async function listOnline({ limit = 24, excludeUserId, adult = false } = 
     role: 'provider',
     banned: { $ne: true },
     deletedAt: null,
-    // The `isActive` toggle is intentionally NOT applied here. If a
-    // creator's socket is connected we want them in the Online tab —
-    // otherwise we end up with cards that say LIVE on the popular
-    // feed (which derives status from Redis presence) but vanish on
-    // the Online tab, which looks like a bug to viewers. A creator
-    // who wants to fully hide should disconnect.
     // Match legacy creators (no isAdult field) into the normal bucket.
     isAdult: adult ? true : { $ne: true },
   })
@@ -325,7 +310,7 @@ export async function listOnline({ limit = 24, excludeUserId, adult = false } = 
     .select('_id username displayName followerCount avatarMediaId earningsBalance')
     .lean();
   const cards = await formatUserCards(users);
-  // Everyone here already passed the `presence:*` scan, so the legacy
+  // Everyone here has their `alwaysOnline` toggle on, so the legacy
   // `online` flag is unconditionally true. Presence (online vs busy)
   // is taken from formatUserCards.
   return { items: cards.map((c) => ({ ...c, online: true })) };

@@ -4,6 +4,8 @@ import { redis } from '../config/redis.js';
 import { avatarThumb } from '../utils/signedUrl.js';
 import { badRequest, notFound } from '../utils/HttpError.js';
 import { getActiveCalls } from '../realtime/handlers/call.handlers.js';
+import { broadcastStatus } from '../realtime/handlers/presence.handlers.js';
+import { getIO } from '../realtime/socket.js';
 
 export async function listAllUsers({ cursor, limit = 30, q, sort = 'newest' } = {}) {
   // sort: 'newest' (default — newest signups first) | 'oldest'.
@@ -25,7 +27,7 @@ export async function listAllUsers({ cursor, limit = 30, q, sort = 'newest' } = 
   const users = await User.find(filter)
     .sort({ _id: order })
     .limit(limit + 1)
-    .select('_id email username displayName avatarMediaId followerCount followingCount isAdmin role banned bannedAt deletedAt walletBalance earningsBalance createdAt lastSeenAt usePlaybackVideo')
+    .select('_id email username displayName avatarMediaId followerCount followingCount isAdmin role banned bannedAt deletedAt walletBalance earningsBalance createdAt lastSeenAt usePlaybackVideo alwaysOnline')
     .lean();
 
   const hasMore = users.length > limit;
@@ -36,13 +38,6 @@ export async function listAllUsers({ cursor, limit = 30, q, sort = 'newest' } = 
     ? await Media.find({ _id: { $in: avatarIds } }).select('_id variants').lean()
     : [];
   const avatarMap = new Map(avatars.map((a) => [String(a._id), a]));
-
-  const ids = trimmed.map((u) => String(u._id));
-  const presenceVals = ids.length
-    ? await redis.mget(...ids.map((id) => `presence:${id}`))
-    : [];
-  const onlineSet = new Set();
-  presenceVals.forEach((v, i) => v && onlineSet.add(ids[i]));
 
   return {
     items: trimmed.map((u) => ({
@@ -63,7 +58,10 @@ export async function listAllUsers({ cursor, limit = 30, q, sort = 'newest' } = 
       walletBalance: u.walletBalance || 0,
       earningsBalance: u.earningsBalance || 0,
       usePlaybackVideo: !!u.usePlaybackVideo,
-      online: onlineSet.has(String(u._id)),
+      // Online is fully toggle-driven — `alwaysOnline` is the single
+      // source of truth, `online` mirrors it for older UI bits.
+      alwaysOnline: !!u.alwaysOnline,
+      online: !!u.alwaysOnline,
       createdAt: u.createdAt,
       lastSeenAt: u.lastSeenAt,
     })),
@@ -194,6 +192,24 @@ export async function setPlaybackVideo(targetId, enabled) {
   await target.save();
   await redis.del(`profile:${target.username}`).catch(() => {});
   return { ok: true, userId: targetId, usePlaybackVideo: target.usePlaybackVideo };
+}
+
+/**
+ * Flip `alwaysOnline` on any user. This is the single source of truth
+ * for online presence — ON shows the account as "online" everywhere
+ * (creator cards, profile, online tab); OFF shows it as "offline".
+ * An active call still overrides this to "busy". Broadcasts a live
+ * `presence:update` so dots flip without a refresh.
+ */
+export async function setAlwaysOnline(targetId, enabled) {
+  const target = await User.findById(targetId);
+  if (!target) throw notFound('User not found');
+  target.alwaysOnline = !!enabled;
+  await target.save();
+  await redis.del(`profile:${target.username}`).catch(() => {});
+  // Push the new status to every connected client immediately.
+  await broadcastStatus(getIO(), targetId).catch(() => {});
+  return { ok: true, userId: targetId, alwaysOnline: target.alwaysOnline };
 }
 
 function escapeRegex(s) {
