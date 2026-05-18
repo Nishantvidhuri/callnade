@@ -9,7 +9,8 @@ import { avatarThumb } from '../utils/signedUrl.js';
 import { subscriberPrice } from '../utils/pricing.js';
 import { presentMedia } from './media.service.js';
 import { mintReferralCode } from './auth.service.js';
-import { getStatusMap, getAlwaysOnlineIds } from '../realtime/handlers/presence.handlers.js';
+import { getStatusMap, getAlwaysOnlineIds, broadcastStatus } from '../realtime/handlers/presence.handlers.js';
+import { getIO } from '../realtime/socket.js';
 
 const PROFILE_CACHE_TTL = 60;
 const profileKey = (username) => `profile:${username}`;
@@ -108,6 +109,28 @@ export async function updateMe(userId, patch) {
   return user.toJSON();
 }
 
+/**
+ * Self-serve online toggle. A creator flips their own `alwaysOnline`
+ * flag — the single source of truth for presence. ON shows them
+ * online everywhere, OFF shows offline; an active call still
+ * overrides to "busy". Broadcasts `presence:update` so the dot flips
+ * live for everyone watching.
+ */
+export async function setMyOnline(userId, enabled) {
+  // Targeted update — avoids a full document .save() that would
+  // re-run schema validation (e.g. the walletBalance `min: 0` check
+  // that floating-point billing drift can otherwise trip).
+  const user = await User.findByIdAndUpdate(
+    userId,
+    { alwaysOnline: !!enabled },
+    { new: true },
+  );
+  if (!user) throw notFound('User not found');
+  await redis.del(profileKey(user.username)).catch(() => {});
+  await broadcastStatus(getIO(), userId).catch(() => {});
+  return { ok: true, alwaysOnline: !!user.alwaysOnline };
+}
+
 export async function getPublicProfile(username, viewerId) {
   const cached = await redis.get(profileKey(username));
   let user;
@@ -126,6 +149,7 @@ export async function getPublicProfile(username, viewerId) {
       followerCount: found.followerCount,
       followingCount: found.followingCount,
       role: found.role || (found.isAdmin ? 'admin' : 'user'),
+      alwaysOnline: !!found.alwaysOnline,
       createdAt: found.createdAt,
     };
     await redis.set(profileKey(username), JSON.stringify(user), 'EX', PROFILE_CACHE_TTL);

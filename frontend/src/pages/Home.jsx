@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { RefreshCw } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useAuthStore } from '../stores/auth.store.js';
 import HomeSidebar from '../components/HomeSidebar.jsx';
@@ -49,6 +50,7 @@ export default function Home() {
   }, [loc.search]);
   const [items, setItems] = useState([]);
   const [onlineItems, setOnlineItems] = useState([]);
+  const [refreshingOnline, setRefreshingOnline] = useState(false);
   const [cursor, setCursor] = useState(null);
   const [requests, setRequests] = useState([]);
   const [requestCount, setRequestCount] = useState(0);
@@ -168,6 +170,25 @@ export default function Home() {
     }
   };
 
+  // Manual refresh for the "Online now" rail — re-fetches just the
+  // online list without touching the popular grid or its scroll
+  // position. Useful since presence is toggle-driven and a creator
+  // may go online after the page first loaded.
+  const refreshOnline = async () => {
+    if (refreshingOnline) return;
+    setRefreshingOnline(true);
+    try {
+      const { data } = await api.get('/users/online', {
+        params: { adult: adultMode ? 'true' : 'false' },
+      });
+      setOnlineItems(data.items);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRefreshingOnline(false);
+    }
+  };
+
   // Infinite scroll: observe the sentinel below the grid; when it scrolls
   // into view, fetch the next page.
   useEffect(() => {
@@ -275,12 +296,34 @@ export default function Home() {
                   }}
                 />
 
-                {onlineItems.length > 0 && (
-                  <section className="mb-8">
-                    <SectionHeader title="Online now" emoji="🔥" />
+                <section className="mb-8">
+                  <SectionHeader
+                    title="Online now"
+                    emoji="🔥"
+                    right={
+                      <button
+                        type="button"
+                        onClick={refreshOnline}
+                        disabled={refreshingOnline}
+                        aria-label="Refresh online list"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 transition"
+                      >
+                        <RefreshCw
+                          size={13}
+                          className={refreshingOnline ? 'animate-spin' : ''}
+                        />
+                        Refresh
+                      </button>
+                    }
+                  />
+                  {onlineItems.length > 0 ? (
                     <Grid items={onlineItems} loading={false} emptyText="" />
-                  </section>
-                )}
+                  ) : (
+                    <p className="text-sm text-neutral-500 py-6">
+                      No one is online right now.
+                    </p>
+                  )}
+                </section>
                 <section>
                   <SectionHeader title="Popular" emoji="✨" />
                   <Grid items={items} loading={loading} emptyText="No creators yet." />
@@ -369,11 +412,14 @@ function DiscoverTabs({ adultMode, onSwitch }) {
   );
 }
 
-function SectionHeader({ title, emoji }) {
+function SectionHeader({ title, emoji, right }) {
   return (
-    <h2 className="text-lg sm:text-xl font-bold mb-3 flex items-center gap-2">
-      {title} {emoji && <span>{emoji}</span>}
-    </h2>
+    <div className="mb-3 flex items-center gap-2">
+      <h2 className="text-lg sm:text-xl font-bold flex items-center gap-2">
+        {title} {emoji && <span>{emoji}</span>}
+      </h2>
+      {right && <div className="ml-auto">{right}</div>}
+    </div>
   );
 }
 

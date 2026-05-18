@@ -34,8 +34,14 @@ const searchSchema = z.object({
   }),
 });
 
+const onlineSchema = z.object({
+  body: z.object({ enabled: z.boolean() }),
+});
+
 router.get('/me', requireAuth, asyncHandler(users.me));
 router.patch('/me', requireAuth, validate(updateMeSchema), asyncHandler(users.updateMe));
+// Self-serve online toggle — the creator flips their own presence.
+router.patch('/me/online', requireAuth, validate(onlineSchema), asyncHandler(users.setMyOnline));
 router.post('/me/become-creator', requireAuth, asyncHandler(users.upgradeToProvider));
 router.get('/me/following', requireAuth, validate(cursorSchema), asyncHandler(users.myFollowing));
 router.get('/me/mutuals', requireAuth, asyncHandler(users.mutuals));

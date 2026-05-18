@@ -8,6 +8,10 @@ export async function updateMe(req, res) {
   res.json(await userService.updateMe(req.user.id, req.body));
 }
 
+export async function setMyOnline(req, res) {
+  res.json(await userService.setMyOnline(req.user.id, !!req.body?.enabled));
+}
+
 export async function publicProfile(req, res) {
   res.json(await userService.getPublicProfile(req.params.username, req.user?.id));
 }

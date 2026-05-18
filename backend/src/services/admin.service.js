@@ -4,8 +4,6 @@ import { redis } from '../config/redis.js';
 import { avatarThumb } from '../utils/signedUrl.js';
 import { badRequest, notFound } from '../utils/HttpError.js';
 import { getActiveCalls } from '../realtime/handlers/call.handlers.js';
-import { broadcastStatus } from '../realtime/handlers/presence.handlers.js';
-import { getIO } from '../realtime/socket.js';
 
 export async function listAllUsers({ cursor, limit = 30, q, sort = 'newest' } = {}) {
   // sort: 'newest' (default — newest signups first) | 'oldest'.
@@ -192,24 +190,6 @@ export async function setPlaybackVideo(targetId, enabled) {
   await target.save();
   await redis.del(`profile:${target.username}`).catch(() => {});
   return { ok: true, userId: targetId, usePlaybackVideo: target.usePlaybackVideo };
-}
-
-/**
- * Flip `alwaysOnline` on any user. This is the single source of truth
- * for online presence — ON shows the account as "online" everywhere
- * (creator cards, profile, online tab); OFF shows it as "offline".
- * An active call still overrides this to "busy". Broadcasts a live
- * `presence:update` so dots flip without a refresh.
- */
-export async function setAlwaysOnline(targetId, enabled) {
-  const target = await User.findById(targetId);
-  if (!target) throw notFound('User not found');
-  target.alwaysOnline = !!enabled;
-  await target.save();
-  await redis.del(`profile:${target.username}`).catch(() => {});
-  // Push the new status to every connected client immediately.
-  await broadcastStatus(getIO(), targetId).catch(() => {});
-  return { ok: true, userId: targetId, alwaysOnline: target.alwaysOnline };
 }
 
 function escapeRegex(s) {

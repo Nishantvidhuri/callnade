@@ -44,12 +44,6 @@ export async function setPlaybackVideo(req, res) {
   );
 }
 
-export async function setAlwaysOnline(req, res) {
-  res.json(
-    await adminService.setAlwaysOnline(req.params.userId, !!req.body?.enabled),
-  );
-}
-
 export async function softDelete(req, res) {
   res.json(await adminService.softDeleteUser(req.user.id, req.params.userId));
 }

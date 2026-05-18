@@ -55,18 +55,6 @@ router.patch(
   validate(playbackVideoSchema),
   asyncHandler(admin.setPlaybackVideo),
 );
-
-// Flip a user's online toggle. `alwaysOnline` is the single source of
-// truth for presence — ON shows the account online everywhere, OFF
-// shows it offline. An active call still overrides this to "busy".
-const alwaysOnlineSchema = z.object({
-  body: z.object({ enabled: z.boolean() }),
-});
-router.patch(
-  '/users/:userId/always-online',
-  validate(alwaysOnlineSchema),
-  asyncHandler(admin.setAlwaysOnline),
-);
 router.get('/calls/active', asyncHandler(admin.activeCalls));
 
 // Wallet-request review queue. Admin sees both top-ups (incoming

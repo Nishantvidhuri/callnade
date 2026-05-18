@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search, Shield, Ban, RotateCcw, Video, Wallet, FileText, Trash2,
-  Check, X, Pencil, ArrowDownUp, Wifi,
+  Check, X, Pencil, ArrowDownUp,
 } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useAuthStore } from '../stores/auth.store.js';
@@ -185,28 +185,6 @@ export default function Admin() {
       // Revert on failure.
       setItems((prev) =>
         prev.map((u) => (u.id === userId ? { ...u, usePlaybackVideo: current } : u)),
-      );
-    }
-  };
-
-  // Flip a user's online toggle. `alwaysOnline` is the single source
-  // of truth for presence — ON shows the account online everywhere,
-  // OFF shows it offline. An active call still overrides to "busy".
-  const toggleAlwaysOnline = async (userId, current) => {
-    const next = !current;
-    setItems((prev) =>
-      prev.map((u) =>
-        u.id === userId ? { ...u, alwaysOnline: next, online: next } : u,
-      ),
-    );
-    try {
-      await api.patch(`/admin/users/${userId}/always-online`, { enabled: next });
-    } catch (err) {
-      setError(err.message);
-      setItems((prev) =>
-        prev.map((u) =>
-          u.id === userId ? { ...u, alwaysOnline: current, online: current } : u,
-        ),
       );
     }
   };
@@ -436,26 +414,6 @@ export default function Admin() {
                           <option value="admin">Admin</option>
                         </select>
                       )}
-
-                      {/* Online toggle — single source of truth for
-                          presence. Green-filled when the account is
-                          set online. */}
-                      <button
-                        type="button"
-                        onClick={() => toggleAlwaysOnline(u.id, !!u.alwaysOnline)}
-                        title={
-                          u.alwaysOnline
-                            ? 'Online ON — disable to show offline'
-                            : 'Show this account as online'
-                        }
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-full transition shrink-0 ${
-                          u.alwaysOnline
-                            ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/30'
-                            : 'border border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-                        }`}
-                      >
-                        <Wifi size={13} /> {u.alwaysOnline ? 'Online ON' : 'Online'}
-                      </button>
 
                       {/* Playback-video toggle — provider-only. When
                           on, the creator's next call publishes the
