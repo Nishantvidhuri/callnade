@@ -110,3 +110,12 @@ router.patch(
   validate(razorpayToggleSchema),
   asyncHandler(admin.setRazorpayEnabled),
 );
+
+// Cashfree on/off toggle — same shape as the Razorpay one. Flipping
+// `false` hides the Cashfree tab in the Add-credits modal.
+router.get('/cashfree-enabled', asyncHandler(admin.getCashfreeEnabled));
+router.patch(
+  '/cashfree-enabled',
+  validate(razorpayToggleSchema),
+  asyncHandler(admin.setCashfreeEnabled),
+);

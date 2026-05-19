@@ -153,3 +153,12 @@ export async function setRazorpayEnabled(req, res) {
   const enabled = await walletService.setRazorpayEnabled(req.body.enabled);
   res.json({ enabled });
 }
+
+export async function getCashfreeEnabled(_req, res) {
+  res.json({ enabled: await walletService.getCashfreeEnabled() });
+}
+
+export async function setCashfreeEnabled(req, res) {
+  const enabled = await walletService.setCashfreeEnabled(req.body.enabled);
+  res.json({ enabled });
+}

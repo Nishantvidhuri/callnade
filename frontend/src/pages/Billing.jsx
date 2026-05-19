@@ -651,17 +651,37 @@ function loadRazorpayCheckout() {
 }
 
 /**
- * Tabbed wrapper for the Add-credits modal. Lets the user pick
- * between the instant Razorpay checkout (default) and the manual
- * QR + reference flow (admin-mediated). Both paths share the same
- * surrounding modal chrome — only the body switches.
+ * Lazy-load the Cashfree JS v3 SDK the first time someone pays via
+ * Cashfree. Resolves once `window.Cashfree` is callable.
+ */
+function loadCashfreeSdk() {
+  if (typeof window === 'undefined') return Promise.reject(new Error('SSR'));
+  if (window.__cfScriptPromise) return window.__cfScriptPromise;
+  window.__cfScriptPromise = new Promise((resolve, reject) => {
+    if (window.Cashfree) return resolve();
+    const s = document.createElement('script');
+    s.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => {
+      window.__cfScriptPromise = null;
+      reject(new Error('Failed to load Cashfree checkout'));
+    };
+    document.body.appendChild(s);
+  });
+  return window.__cfScriptPromise;
+}
+
+/**
+ * Tabbed wrapper for the Add-credits modal. Offers whichever instant
+ * gateways the admin has enabled (Cashfree and/or Razorpay) plus the
+ * always-available manual QR + reference flow. All paths share the
+ * same modal chrome — only the body switches.
  */
 function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
-  // null while we load /wallet/payment-config; bool after.
-  const [razorpayEnabled, setRazorpayEnabled] = useState(null);
-  // tab is 'razorpay' | 'manual'; once we know the config it's
-  // clamped to 'manual' when Razorpay is off.
-  const [tab, setTab] = useState('razorpay');
+  // null while /wallet/payment-config loads; object after.
+  const [config, setConfig] = useState(null);
+  const [tab, setTab] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -669,25 +689,29 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
       .get('/wallet/payment-config')
       .then((r) => {
         if (cancelled) return;
-        const enabled = r.data?.razorpayEnabled !== false; // default ON
-        setRazorpayEnabled(enabled);
-        if (!enabled) setTab('manual');
+        const cfg = {
+          razorpayEnabled: r.data?.razorpayEnabled !== false, // default ON
+          cashfreeEnabled: r.data?.cashfreeEnabled === true, // default OFF
+        };
+        setConfig(cfg);
+        // Prefer Cashfree, then Razorpay, then manual.
+        setTab(
+          cfg.cashfreeEnabled ? 'cashfree' : cfg.razorpayEnabled ? 'razorpay' : 'manual',
+        );
       })
       .catch(() => {
         // Config fetch failed — fail-open to manual so the user can
-        // still top up. They won't see the Razorpay tab until config
-        // succeeds.
+        // still top up.
         if (!cancelled) {
-          setRazorpayEnabled(false);
+          setConfig({ razorpayEnabled: false, cashfreeEnabled: false });
           setTab('manual');
         }
       });
     return () => { cancelled = true; };
   }, []);
 
-  // Loading state: render a small spinner so we don't briefly show
-  // the Razorpay tab and then yank it away.
-  if (razorpayEnabled === null) {
+  // Loading state: spinner so we don't flash a tab and yank it away.
+  if (!config || !tab) {
     return (
       <div className="py-10 grid place-items-center">
         <span className="w-7 h-7 rounded-full border-4 border-brand-200 border-t-brand-500 animate-spin" />
@@ -695,39 +719,43 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
     );
   }
 
+  const tabs = [];
+  if (config.cashfreeEnabled) tabs.push({ key: 'cashfree', label: 'Instant · Cashfree' });
+  if (config.razorpayEnabled) tabs.push({ key: 'razorpay', label: 'Instant · Razorpay' });
+  tabs.push({ key: 'manual', label: 'QR + Reference' });
+
   return (
     <div className="space-y-3">
-      {/* Tab pill — only rendered when both options are available.
-          With Razorpay off there's only one path (manual), so we
-          skip the pill entirely. */}
-      {razorpayEnabled && (
+      {/* Tab pill — skipped when manual is the only option. */}
+      {tabs.length > 1 && (
         <div className="inline-flex w-full p-1 rounded-full bg-neutral-100 border border-neutral-200">
-          <button
-            type="button"
-            onClick={() => setTab('razorpay')}
-            className={`flex-1 px-3 py-1.5 text-xs font-bold rounded-full transition ${
-              tab === 'razorpay'
-                ? 'bg-tinder text-white shadow-sm'
-                : 'text-neutral-500 hover:text-ink'
-            }`}
-          >
-            Instant · Razorpay
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('manual')}
-            className={`flex-1 px-3 py-1.5 text-xs font-bold rounded-full transition ${
-              tab === 'manual'
-                ? 'bg-white text-ink shadow-sm'
-                : 'text-neutral-500 hover:text-ink'
-            }`}
-          >
-            QR + Reference
-          </button>
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setTab(t.key)}
+              className={`flex-1 px-3 py-1.5 text-xs font-bold rounded-full transition ${
+                tab === t.key
+                  ? t.key === 'manual'
+                    ? 'bg-white text-ink shadow-sm'
+                    : 'bg-tinder text-white shadow-sm'
+                  : 'text-neutral-500 hover:text-ink'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       )}
 
-      {razorpayEnabled && tab === 'razorpay' ? (
+      {tab === 'cashfree' ? (
+        <AddCreditsCashfreeForm
+          balance={balance}
+          onClose={onClose}
+          onSuccess={onSuccess}
+          user={user}
+        />
+      ) : tab === 'razorpay' ? (
         <AddCreditsRazorpayForm
           balance={balance}
           onClose={onClose}
@@ -743,6 +771,132 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Cashfree Checkout top-up flow:
+ *   1. POST /wallet/cashfree/order { amount } → backend creates a
+ *      Cashfree order + pending WalletRequest, returns a
+ *      payment_session_id.
+ *   2. Load Cashfree's JS SDK + open its `_modal` checkout.
+ *   3. When the modal closes, POST /wallet/cashfree/verify — the
+ *      backend GETs the order from Cashfree and credits on PAID.
+ *   4. Refresh /users/me so the wallet pill updates immediately.
+ */
+function AddCreditsCashfreeForm({ balance, onClose, onSuccess, user }) {
+  const [amount, setAmount] = useState(100);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState(null);
+  const [done, setDone] = useState(false);
+  const num = Number(amount) || 0;
+  const canSubmit = num >= 1 && !submitting && !done;
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError(null);
+    if (num < 1) return setError('Enter at least 1 credit');
+    setSubmitting(true);
+    try {
+      // 1) Create the order server-side.
+      const { data: order } = await api.post('/wallet/cashfree/order', { amount: num });
+
+      // 2) Load the SDK + open the in-page checkout modal.
+      await loadCashfreeSdk();
+      const cashfree = window.Cashfree({
+        mode: order.mode === 'sandbox' ? 'sandbox' : 'production',
+      });
+      await cashfree.checkout({
+        paymentSessionId: order.paymentSessionId,
+        redirectTarget: '_modal',
+      });
+
+      // 3) Modal closed — confirm with the backend (source of truth).
+      const { data: verified } = await api.post('/wallet/cashfree/verify', {
+        walletRequestId: order.walletRequestId,
+      });
+
+      if (verified.status === 'approved') {
+        // 4) Refresh the wallet pill.
+        try {
+          const { data } = await api.get('/users/me');
+          const fresh = data?.user || data;
+          const current = useAuthStore.getState().user;
+          useAuthStore.getState().setUser({ ...current, ...fresh });
+        } catch { /* non-fatal */ }
+        setDone(true);
+        onSuccess?.(verified);
+        setTimeout(() => onClose?.(), 1100);
+      } else {
+        setError(
+          'Payment not completed. If money was debited it will be credited shortly.',
+        );
+        setSubmitting(false);
+      }
+    } catch (err) {
+      setError(err.message || 'Could not open Cashfree');
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <div className="rounded-2xl bg-brand-50 border border-brand-100 p-4 text-[12px] text-brand-700">
+        Pay instantly via Cashfree — UPI, cards, wallets, net banking. Your
+        wallet is credited the moment payment clears.
+      </div>
+
+      <label className="flex flex-col gap-1.5">
+        <span className="text-xs font-bold uppercase tracking-wide text-neutral-700">
+          Amount (credits)
+        </span>
+        <input
+          type="number"
+          min={1}
+          step={1}
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          disabled={submitting || done}
+          className="px-4 py-2.5 text-sm rounded-2xl border border-neutral-300 focus:outline-none focus:border-ink focus:ring-2 focus:ring-black/10 transition disabled:opacity-50"
+        />
+        <small className="text-[11px] text-neutral-500">
+          Current balance · {fmtCredits(balance)} credits
+        </small>
+      </label>
+
+      <div className="grid grid-cols-3 gap-2">
+        {[100, 500, 1000].map((v) => (
+          <button
+            key={v}
+            type="button"
+            onClick={() => setAmount(v)}
+            disabled={submitting || done}
+            className="px-3 py-2 text-sm font-semibold rounded-full border border-neutral-200 hover:border-tinder hover:text-tinder transition disabled:opacity-50"
+          >
+            ₹{v}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div role="alert" className="px-3 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
+          {error}
+        </div>
+      )}
+      {done && (
+        <div className="px-3 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-700 inline-flex items-center gap-2">
+          <Check size={14} /> Payment received — wallet topped up.
+        </div>
+      )}
+
+      <button
+        type="submit"
+        disabled={!canSubmit}
+        className="w-full px-5 py-3 text-sm font-bold rounded-full text-white bg-tinder shadow-md shadow-tinder/30 hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition"
+      >
+        {submitting ? 'Opening Cashfree…' : `Pay ₹${num || 0} via Cashfree`}
+      </button>
+    </form>
   );
 }
 

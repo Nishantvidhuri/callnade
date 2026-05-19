@@ -1372,11 +1372,359 @@ export async function processRazorpayWebhook({ rawBody, signature }) {
 }
 
 
+// ─── Cashfree ──────────────────────────────────────────────────────
+//
+// Cashfree's modern "Orders" API (PG v2023-08-01). The flow mirrors
+// Razorpay:
+//   1. createCashfreeOrder → create a pending WalletRequest + a
+//      Cashfree order, return its `payment_session_id` to the browser.
+//   2. The browser opens the Cashfree JS SDK checkout with that
+//      session id.
+//   3. verifyCashfreeOrder → after the modal closes, the browser asks
+//      us to confirm; we GET the order from Cashfree and credit on
+//      `order_status === 'PAID'`.
+//   4. processCashfreeWebhook → server-to-server backup for the case
+//      where the browser dies before step 3. Same crediting path.
+//
+// Everything is idempotent on the WalletRequest row — verify and
+// webhook converge, second crediting is a no-op.
+
+const CASHFREE_API_VERSION = '2023-08-01';
+
+function cashfreeBase() {
+  return env.CASHFREE_MODE === 'sandbox'
+    ? 'https://sandbox.cashfree.com'
+    : 'https://api.cashfree.com';
+}
+
+function cashfreeConfigured() {
+  return !!(env.CASHFREE_APP_ID && env.CASHFREE_SECRET_KEY);
+}
+
+function cashfreeHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    'x-api-version': CASHFREE_API_VERSION,
+    'x-client-id': env.CASHFREE_APP_ID,
+    'x-client-secret': env.CASHFREE_SECRET_KEY,
+  };
+}
+
+/**
+ * Credit a Cashfree top-up exactly once. Shared by verifyCashfreeOrder
+ * and the webhook so both paths apply the same first-payment bonus +
+ * referral payout. Re-reads the request inside so two racing callers
+ * (verify + webhook) can't double-credit.
+ */
+async function creditCashfreeTopup(requestId, { via = 'verify' } = {}) {
+  const fresh = await WalletRequest.findById(requestId);
+  if (!fresh) throw badRequest('Wallet request not found');
+  if (fresh.status === 'approved') {
+    const u = await User.findById(fresh.userId).select('walletBalance').lean();
+    return {
+      ok: true,
+      status: 'approved',
+      walletBalance: round2(u?.walletBalance || 0),
+      walletRequestId: String(fresh._id),
+      alreadyApproved: true,
+    };
+  }
+  if (fresh.status === 'rejected') {
+    throw badRequest('This top-up was already rejected');
+  }
+
+  const user = await User.findById(fresh.userId);
+  if (!user) throw badRequest('User not found');
+
+  // First-payment bonus mirrors the Razorpay webhook path.
+  const priorApproved = await WalletRequest.countDocuments({
+    userId: user._id,
+    type: 'topup',
+    status: 'approved',
+  });
+  const isFirstTopup = priorApproved === 0;
+  const FIRST_TOPUP_BONUS = 40;
+  const bonus = isFirstTopup ? FIRST_TOPUP_BONUS : 0;
+  const baseAmount = fresh.amount;
+  const finalCredit = round2(baseAmount + bonus);
+
+  user.walletBalance = round2((user.walletBalance || 0) + finalCredit);
+  await user.save();
+
+  fresh.status = 'approved';
+  fresh.amount = finalCredit;
+  fresh.actionedAt = new Date();
+  fresh.adminNote = isFirstTopup
+    ? `cashfree-${via}:paid · first-payment-bonus:+${FIRST_TOPUP_BONUS}`
+    : `cashfree-${via}:paid`;
+  await fresh.save();
+
+  logger.info(
+    {
+      walletRequestId: String(fresh._id),
+      userId: String(user._id),
+      amount: finalCredit,
+      bonus,
+      via,
+    },
+    'cashfree topup approved',
+  );
+
+  // Referral payout — fires once, on the user's first approved top-up.
+  if (isFirstTopup && user.referredBy) {
+    const referralPayout = round2(baseAmount * REFERRAL_RATE);
+    if (referralPayout > 0) {
+      try {
+        const r = await User.updateOne(
+          { _id: user.referredBy, deletedAt: null, banned: false },
+          {
+            $inc: {
+              referralWalletBalance: referralPayout,
+              referralEarnings: referralPayout,
+            },
+          },
+        );
+        if (r.matchedCount > 0) {
+          await ReferralPayout.create({
+            userId: user.referredBy,
+            referredUserId: user._id,
+            walletRequestId: fresh._id,
+            amount: referralPayout,
+          });
+        }
+      } catch (err) {
+        logger.error({ err }, 'cashfree referral payout failed');
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    status: 'approved',
+    walletBalance: user.walletBalance,
+    walletRequestId: String(fresh._id),
+  };
+}
+
+/**
+ * Step 1: create a Cashfree order + a pending WalletRequest, return
+ * the `payment_session_id` the browser SDK needs to open checkout.
+ */
+export async function createCashfreeOrder(userId, { amount }) {
+  if (!cashfreeConfigured()) {
+    throw internal('Cashfree is not configured on this server');
+  }
+  const amt = round2(amount);
+  if (!Number.isFinite(amt) || amt <= 0) {
+    throw badRequest('Amount must be greater than zero');
+  }
+  if (amt < 1) throw badRequest('Minimum top-up is 1 credit');
+  if (amt > 1_000_000) throw badRequest('Amount looks too high — contact support');
+
+  const user = await User.findById(userId)
+    .select('email username displayName phone')
+    .lean();
+
+  const request = await WalletRequest.create({
+    userId,
+    type: 'topup',
+    amount: amt,
+    status: 'pending',
+    gatewayMethod: 'cashfree',
+  });
+
+  // order_id: our WalletRequest id, prefixed. Alphanumeric + '_',
+  // ≤50 chars — well within Cashfree's constraints.
+  const orderId = `cf_${String(request._id)}`;
+
+  // Cashfree rejects a non-https return_url. On localhost (http) we
+  // omit it entirely — the JS SDK `_modal` checkout never navigates
+  // away, and verify + webhook still handle crediting.
+  const httpsBase = /^https:\/\//i.test(env.APP_BASE_URL || '');
+  const orderMeta = httpsBase
+    ? { return_url: `${env.APP_BASE_URL}/billing?cf_order=${orderId}` }
+    : {};
+
+  let res;
+  let data;
+  try {
+    res = await fetch(`${cashfreeBase()}/pg/orders`, {
+      method: 'POST',
+      headers: cashfreeHeaders(),
+      body: JSON.stringify({
+        order_id: orderId,
+        order_amount: amt,
+        order_currency: 'INR',
+        customer_details: {
+          customer_id: String(userId),
+          customer_email: user?.email || 'noreply@callnade.site',
+          // Cashfree requires a phone; fall back to a placeholder
+          // when we don't have one (we don't collect phones).
+          customer_phone: String(user?.phone || '9999999999'),
+          customer_name: user?.displayName || user?.username || undefined,
+        },
+        order_meta: orderMeta,
+        order_note: `Top up ${amt} credit${amt === 1 ? '' : 's'}`,
+      }),
+    });
+    data = await res.json().catch(() => ({}));
+  } catch (err) {
+    request.status = 'rejected';
+    request.adminNote = `cashfree-order-failed:${err.message}`;
+    await request.save();
+    logger.error({ err, userId }, 'cashfree order create failed');
+    throw badRequest('Could not reach Cashfree — try again');
+  }
+
+  if (!res.ok || !data?.payment_session_id) {
+    request.status = 'rejected';
+    request.adminNote = `cashfree-order-failed:${data?.message || res.status}`;
+    await request.save();
+    logger.warn({ status: res.status, data }, 'cashfree order rejected');
+    throw badRequest(data?.message || 'Failed to create Cashfree order');
+  }
+
+  request.gatewayOrderId = orderId;
+  await request.save();
+
+  return {
+    paymentSessionId: data.payment_session_id,
+    orderId,
+    mode: env.CASHFREE_MODE === 'sandbox' ? 'sandbox' : 'production',
+    walletRequestId: String(request._id),
+  };
+}
+
+/**
+ * Step 3: verify a Cashfree order. The browser calls this once the
+ * checkout modal closes. We GET the order from Cashfree and credit
+ * the wallet if it reports PAID.
+ */
+export async function verifyCashfreeOrder(userId, { walletRequestId }) {
+  const request = await WalletRequest.findOne({
+    _id: walletRequestId,
+    userId,
+    type: 'topup',
+  });
+  if (!request) throw badRequest('Wallet request not found');
+  if (request.status === 'approved') {
+    const u = await User.findById(userId).select('walletBalance').lean();
+    return {
+      ok: true,
+      status: 'approved',
+      walletBalance: round2(u?.walletBalance || 0),
+      walletRequestId: String(request._id),
+      alreadyApproved: true,
+    };
+  }
+  if (request.status === 'rejected') {
+    throw badRequest('This top-up was already rejected');
+  }
+  if (!cashfreeConfigured()) {
+    throw internal('Cashfree is not configured on this server');
+  }
+  if (!request.gatewayOrderId) {
+    throw badRequest('No Cashfree order on this request');
+  }
+
+  let res;
+  let data;
+  try {
+    res = await fetch(
+      `${cashfreeBase()}/pg/orders/${encodeURIComponent(request.gatewayOrderId)}`,
+      { method: 'GET', headers: cashfreeHeaders() },
+    );
+    data = await res.json().catch(() => ({}));
+  } catch (err) {
+    logger.warn({ err, walletRequestId }, 'cashfree order fetch failed');
+    return { ok: false, status: 'pending', walletRequestId: String(request._id) };
+  }
+  if (!res.ok) {
+    throw badRequest(data?.message || 'Cashfree verification failed');
+  }
+
+  if (data?.order_status === 'PAID') {
+    return creditCashfreeTopup(request._id, { via: 'verify' });
+  }
+  // ACTIVE = still awaiting payment; EXPIRED / TERMINATED = done, unpaid.
+  return {
+    ok: false,
+    status: data?.order_status || 'PENDING',
+    walletRequestId: String(request._id),
+  };
+}
+
+/**
+ * Verify the `x-webhook-signature` on a Cashfree webhook. Cashfree
+ * signs `timestamp + rawBody` with HMAC-SHA256 keyed on the Secret
+ * Key, base64-encoded.
+ * https://www.cashfree.com/docs/payments/online/webhooks/overview
+ */
+export function verifyCashfreeWebhookSignature({ rawBody, signature, timestamp }) {
+  if (!env.CASHFREE_SECRET_KEY || !signature || !timestamp || !rawBody) {
+    return false;
+  }
+  const expected = crypto
+    .createHmac('sha256', env.CASHFREE_SECRET_KEY)
+    .update(`${timestamp}${rawBody}`)
+    .digest('base64');
+  try {
+    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Process an incoming Cashfree webhook. Verifies signature, finds the
+ * matching WalletRequest, credits on PAYMENT_SUCCESS, marks rejected
+ * on failure / user-dropped. Always returns 200-shaped output so
+ * Cashfree doesn't infinite-retry.
+ */
+export async function processCashfreeWebhook({ rawBody, signature, timestamp }) {
+  if (!verifyCashfreeWebhookSignature({ rawBody, signature, timestamp })) {
+    return { ok: false, reason: 'signature' };
+  }
+  let body;
+  try { body = JSON.parse(rawBody); } catch { return { ok: false, reason: 'malformed' }; }
+
+  const type = body?.type;
+  const orderId = body?.data?.order?.order_id;
+  if (!orderId) return { ok: false, reason: 'no-order-id' };
+
+  const request = await WalletRequest.findOne({
+    type: 'topup',
+    gatewayOrderId: orderId,
+  });
+  if (!request) return { ok: false, reason: 'no-matching-request', orderId };
+  if (request.status === 'approved') {
+    return { ok: true, reason: 'already-approved', walletRequestId: String(request._id) };
+  }
+  if (request.status === 'rejected') {
+    return { ok: true, reason: 'already-rejected', walletRequestId: String(request._id) };
+  }
+
+  if (type === 'PAYMENT_SUCCESS_WEBHOOK') {
+    const result = await creditCashfreeTopup(request._id, { via: 'webhook' });
+    return result;
+  }
+  if (type === 'PAYMENT_FAILED_WEBHOOK' || type === 'PAYMENT_USER_DROPPED_WEBHOOK') {
+    request.status = 'rejected';
+    request.actionedAt = new Date();
+    request.adminNote = `cashfree-webhook:${type}`;
+    await request.save();
+    return { ok: true, status: 'rejected', walletRequestId: String(request._id) };
+  }
+  return { ok: true, reason: 'ignored', type };
+}
+
+
 // ─── Platform payment config ───────────────────────────────────────
 //
-// Right now there's a single knob: `razorpay_enabled`. Admin flips
-// it in /admin → the frontend's Add-credits modal hides the Razorpay
-// tab and falls back to the manual QR + reference flow.
+// Two knobs: `razorpay_enabled` and `cashfree_enabled`. Admin flips
+// them in /admin → the frontend's Add-credits modal shows/hides the
+// matching instant-checkout tab, falling back to the manual QR +
+// reference flow when both are off.
 
 export async function getRazorpayEnabled() {
   // Default ON for backward compat — existing users / new installs
@@ -1393,4 +1741,22 @@ export async function setRazorpayEnabled(value) {
     { upsert: true },
   );
   return next;
+}
+
+export async function getCashfreeEnabled() {
+  // Gated on configuration — even if the setting says on, with no
+  // keys the tab would only produce failed orders, so we report off.
+  if (!cashfreeConfigured()) return false;
+  const v = await getSetting('cashfree_enabled', true);
+  return !!v;
+}
+
+export async function setCashfreeEnabled(value) {
+  const next = !!value;
+  await Setting.updateOne(
+    { key: 'cashfree_enabled' },
+    { $set: { value: next } },
+    { upsert: true },
+  );
+  return next && cashfreeConfigured();
 }

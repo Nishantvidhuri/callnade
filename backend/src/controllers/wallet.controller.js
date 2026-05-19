@@ -122,13 +122,51 @@ export async function razorpayWebhook(req, res) {
 }
 
 /**
+ * Cashfree top-up flow:
+ *   POST /wallet/cashfree/order  → server creates a Cashfree order +
+ *     pending WalletRequest, returns a `payment_session_id`.
+ *   POST /wallet/cashfree/verify → browser confirms after checkout;
+ *     server GETs the order and credits the wallet if PAID.
+ *   POST /wallet/cashfree/webhook → server-to-server backup.
+ */
+export async function createCashfreeOrder(req, res) {
+  res.json(
+    await walletService.createCashfreeOrder(req.user.id, {
+      amount: Number(req.body?.amount),
+    }),
+  );
+}
+
+export async function verifyCashfreeOrder(req, res) {
+  res.json(
+    await walletService.verifyCashfreeOrder(req.user.id, {
+      walletRequestId: req.body?.walletRequestId,
+    }),
+  );
+}
+
+/**
+ * Cashfree server-to-server webhook. No auth — gated by the
+ * `x-webhook-signature` HMAC check inside the service. Always 200 so
+ * Cashfree doesn't infinite-retry.
+ */
+export async function cashfreeWebhook(req, res) {
+  const result = await walletService.processCashfreeWebhook({
+    rawBody: req.rawBody,
+    signature: req.header('x-webhook-signature'),
+    timestamp: req.header('x-webhook-timestamp'),
+  });
+  res.json(result);
+}
+
+/**
  * Lightweight config endpoint the frontend hits on the Add-credits
- * modal to decide which tabs to render. Currently exposes only the
- * razorpay-enabled flag; add more fields here as we get more
- * toggles (Cashfree, COD, etc.).
+ * modal to decide which tabs to render — exposes the per-gateway
+ * enabled flags.
  */
 export async function paymentConfig(_req, res) {
   res.json({
     razorpayEnabled: await walletService.getRazorpayEnabled(),
+    cashfreeEnabled: await walletService.getCashfreeEnabled(),
   });
 }

@@ -50,6 +50,20 @@ const verifySchema = z.object({
 router.post('/order', requireAuth, validate(orderSchema), asyncHandler(wallet.createOrder));
 router.post('/verify', requireAuth, validate(verifySchema), asyncHandler(wallet.verifyOrder));
 
+// Cashfree top-up flow:
+//   1) POST /wallet/cashfree/order  → server creates a Cashfree order,
+//      returns a payment_session_id for the browser SDK.
+//   2) POST /wallet/cashfree/verify → browser confirms after the
+//      checkout modal closes; server GETs the order + credits.
+const cashfreeOrderSchema = z.object({
+  body: z.object({ amount: z.number().positive() }),
+});
+const cashfreeVerifySchema = z.object({
+  body: z.object({ walletRequestId: z.string().min(1) }),
+});
+router.post('/cashfree/order', requireAuth, validate(cashfreeOrderSchema), asyncHandler(wallet.createCashfreeOrder));
+router.post('/cashfree/verify', requireAuth, validate(cashfreeVerifySchema), asyncHandler(wallet.verifyCashfreeOrder));
+
 // UPI Collect (S2S): user enters their UPI ID or phone, server pushes a
 // "collect" request via Razorpay so the user gets a prompt inside their
 // UPI app. /poll-status is hit by the browser every few seconds while
@@ -89,3 +103,9 @@ router.get('/payment-config', requireAuth, asyncHandler(wallet.paymentConfig));
 // the gate. Raw body bytes are required for the signature to match
 // — preserved by app.js's express.json `verify` hook on req.rawBody.
 router.post('/razorpay/webhook', asyncHandler(wallet.razorpayWebhook));
+
+// Cashfree webhook — Cashfree's dashboard hits this when a payment
+// succeeds / fails. NO auth; the `x-webhook-signature` HMAC check
+// inside the controller is the gate. Needs the raw body bytes,
+// preserved by app.js's express.json `verify` hook on req.rawBody.
+router.post('/cashfree/webhook', asyncHandler(wallet.cashfreeWebhook));

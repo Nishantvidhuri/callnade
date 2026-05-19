@@ -42,6 +42,19 @@ const schema = z.object({
   // "payment captured" event and credit a wallet.
   RAZORPAY_WEBHOOK_SECRET: z.string().default(''),
 
+  // Cashfree payment-gateway credentials. APP_ID + SECRET_KEY come
+  // from the Cashfree dashboard (Developers → API Keys). SECRET_KEY
+  // MUST stay backend-only — the frontend only ever receives a
+  // short-lived `payment_session_id`. MODE is 'production' or
+  // 'sandbox'. Empty in dev / when Cashfree isn't used.
+  CASHFREE_APP_ID: z.string().default(''),
+  CASHFREE_SECRET_KEY: z.string().default(''),
+  CASHFREE_MODE: z.enum(['production', 'sandbox']).default('production'),
+
+  // Public base URL of the site — used to build the Cashfree
+  // return_url the user lands on after paying.
+  APP_BASE_URL: z.string().default('https://callnade.site'),
+
   // Google OAuth client ID for Sign-in-with-Google. Public (also
   // exposed to the frontend as VITE_GOOGLE_CLIENT_ID), no secret
   // needed for the ID-token verification flow we're using.

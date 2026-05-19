@@ -8,7 +8,6 @@ import HomeTopBar from '../components/HomeTopBar.jsx';
 import HomeBottomBar from '../components/HomeBottomBar.jsx';
 import MobileTopBar from '../components/MobileTopBar.jsx';
 import UserCard from '../components/UserCard.jsx';
-import AdultGateModal from '../components/AdultGateModal.jsx';
 import AgeGateModal from '../components/AgeGateModal.jsx';
 
 const PATH_TO_TAB = {
@@ -57,35 +56,15 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
-  // 18+ section state. `adultMode` flips the popular/online query
-  // to fetch adult creators. We persist the preference + the
-  // "already confirmed once" flag in localStorage so a user who
-  // picked 18+ on a previous visit lands back there directly,
-  // without re-tapping the tab or seeing the consent modal again.
-  //
-  //   callnade:discover-pref     'adult' | 'regular' (last picked)
-  //   callnade:adult-confirmed   '1' once they've ever accepted
-  //                              the 18+ confirmation modal
-  const [adultMode, setAdultMode] = useState(() => {
-    try {
-      return localStorage.getItem('callnade:discover-pref') === 'adult'
-        && localStorage.getItem('callnade:adult-confirmed') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [adultPending, setAdultPending] = useState(false);
   const debounceRef = useRef(null);
   const sentinelRef = useRef(null);
   // Stable refs for the values loadMore needs — avoids re-creating the
   // IntersectionObserver every time `cursor`/`tab` changes.
   const cursorRef = useRef(null);
   const tabRef = useRef(tab);
-  const adultRef = useRef(false);
   const loadingMoreRef = useRef(false);
   useEffect(() => { cursorRef.current = cursor; }, [cursor]);
   useEffect(() => { tabRef.current = tab; }, [tab]);
-  useEffect(() => { adultRef.current = adultMode; }, [adultMode]);
   useEffect(() => { loadingMoreRef.current = loadingMore; }, [loadingMore]);
 
   useEffect(() => {
@@ -113,10 +92,9 @@ export default function Home() {
     const load = async () => {
       try {
         if (tab === 'popular') {
-          const params = { limit: 20, adult: adultMode ? 'true' : 'false' };
           const [popularRes, onlineRes] = await Promise.all([
-            api.get('/popular', { params }),
-            api.get('/users/online', { params: { adult: adultMode ? 'true' : 'false' } }),
+            api.get('/popular', { params: { limit: 20 } }),
+            api.get('/users/online'),
           ]);
           setItems(popularRes.data.items);
           setCursor(popularRes.data.nextCursor);
@@ -137,7 +115,7 @@ export default function Home() {
       }
     };
     load();
-  }, [tab, debouncedQuery, adultMode]);
+  }, [tab, debouncedQuery]);
 
   useEffect(() => {
     if (!debouncedQuery) return;
@@ -158,9 +136,7 @@ export default function Home() {
     setLoadingMore(true);
     try {
       const path = tabRef.current === 'popular' ? '/popular' : '/users/me/following';
-      const params = { cursor: c };
-      if (tabRef.current === 'popular') params.adult = adultRef.current ? 'true' : 'false';
-      const { data } = await api.get(path, { params });
+      const { data } = await api.get(path, { params: { cursor: c } });
       setItems((prev) => [...prev, ...data.items]);
       setCursor(data.nextCursor);
     } catch (err) {
@@ -178,9 +154,7 @@ export default function Home() {
     if (refreshingOnline) return;
     setRefreshingOnline(true);
     try {
-      const { data } = await api.get('/users/online', {
-        params: { adult: adultMode ? 'true' : 'false' },
-      });
+      const { data } = await api.get('/users/online');
       setOnlineItems(data.items);
     } catch (err) {
       setError(err.message);
@@ -265,37 +239,6 @@ export default function Home() {
               />
             ) : (
               <>
-                {/* Two-section split: regular ("Discover") creators
-                    vs 18+ creators. Switching to 18+ pops the
-                    AdultGateModal first; only after confirm does
-                    adultMode flip and the popular/online queries
-                    re-fire with `adult=true`. */}
-                <DiscoverTabs
-                  adultMode={adultMode}
-                  onSwitch={(next) => {
-                    if (next === adultMode) return;
-                    if (next === true) {
-                      // If this browser has already confirmed 18+ on
-                      // a previous visit, skip the modal — just flip
-                      // straight into adult mode and remember it.
-                      let alreadyConfirmed = false;
-                      try {
-                        alreadyConfirmed =
-                          localStorage.getItem('callnade:adult-confirmed') === '1';
-                      } catch {}
-                      if (alreadyConfirmed) {
-                        setAdultMode(true);
-                        try { localStorage.setItem('callnade:discover-pref', 'adult'); } catch {}
-                      } else {
-                        setAdultPending(true);
-                      }
-                    } else {
-                      setAdultMode(false);
-                      try { localStorage.setItem('callnade:discover-pref', 'regular'); } catch {}
-                    }
-                  }}
-                />
-
                 <section className="mb-8">
                   <SectionHeader
                     title="Online now"
@@ -358,56 +301,6 @@ export default function Home() {
           it pops up on every fresh entry to "/" — no localStorage cache.
           Logged-in users skip it (already accepted at signup). */}
       {!me && <AgeGateModal />}
-
-      {/* 18+ confirmation modal — only pops the FIRST time the user
-          taps the 18+ tab on this browser. Once confirmed we set
-          `callnade:adult-confirmed=1` so subsequent visits skip the
-          modal entirely and just respect the saved tab preference.
-          `callnade:discover-pref` remembers which tab they last had
-          open so they land back there on reload. */}
-      <AdultGateModal
-        open={adultPending}
-        onConfirm={() => {
-          setAdultPending(false);
-          setAdultMode(true);
-          try {
-            localStorage.setItem('callnade:adult-confirmed', '1');
-            localStorage.setItem('callnade:discover-pref', 'adult');
-          } catch {}
-        }}
-        onCancel={() => setAdultPending(false)}
-      />
-    </div>
-  );
-}
-
-function DiscoverTabs({ adultMode, onSwitch }) {
-  const baseTabCls =
-    'flex-1 px-4 py-2.5 rounded-full text-sm font-semibold transition focus:outline-none';
-  return (
-    <div className="mb-6 inline-flex w-full max-w-xs p-1 rounded-full bg-white/70 backdrop-blur-md border border-white/80 shadow-sm">
-      <button
-        type="button"
-        onClick={() => onSwitch(false)}
-        className={`${baseTabCls} ${
-          !adultMode
-            ? 'bg-tinder text-white shadow-tinder/40 shadow'
-            : 'text-neutral-600 hover:text-ink'
-        }`}
-      >
-        Discover
-      </button>
-      <button
-        type="button"
-        onClick={() => onSwitch(true)}
-        className={`${baseTabCls} ${
-          adultMode
-            ? 'bg-rose-600 text-white shadow-rose-600/40 shadow'
-            : 'text-neutral-600 hover:text-ink'
-        }`}
-      >
-        18+
-      </button>
     </div>
   );
 }
