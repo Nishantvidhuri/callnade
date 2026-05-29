@@ -160,6 +160,14 @@ export async function joinAndPublish({
   const onUserLeft = (user) => {
     session.remoteStreams.delete(user.uid);
   };
+  // Earliest "a peer is here" signal — fires before they publish.
+  // Start the playback clip now so it never depends on publish
+  // ordering (which races with the clip's metadata load). Idempotent.
+  const onUserJoined = () => {
+    if (session.playbackEl?.__playbackStart) {
+      session.playbackEl.__playbackStart().catch(() => {});
+    }
+  };
   // Map Agora connection-state-change → the Zego-shaped onRoomState
   // codes Call.jsx already handles ('KICKOUT' / 'TOKEN_EXPIRED').
   const onConnState = (curState, _prevState, reason) => {
@@ -170,6 +178,7 @@ export async function joinAndPublish({
   };
   client.on('user-published', onPublished);
   client.on('user-unpublished', onUnpublished);
+  client.on('user-joined', onUserJoined);
   client.on('user-left', onUserLeft);
   client.on('connection-state-change', onConnState);
 
@@ -202,6 +211,17 @@ export async function joinAndPublish({
   }
   const toPublish = [mic, cam].filter(Boolean);
   if (toPublish.length) await client.publish(toPublish);
+
+  // Race fix: loading the playback clip's metadata can take several
+  // seconds, and `session.playbackEl` is only set just above — AFTER
+  // join. If the remote peer published during that window, the
+  // `deliverRemote` that fired then saw a null `playbackEl` and
+  // missed the start hook, so the canvas draw loop never kicked in
+  // and the peer just sees a black frame. If a remote is already in
+  // the channel by the time we finish publishing, start playback now.
+  if (session.playbackEl?.__playbackStart && (client.remoteUsers?.length || 0) > 0) {
+    session.playbackEl.__playbackStart().catch(() => {});
+  }
 
   // Auto-reacquire when the camera gets yanked by another app on
   // mobile. Two signals to watch:
