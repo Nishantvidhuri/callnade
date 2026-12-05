@@ -98,6 +98,10 @@ const walletRequestSchema = new mongoose.Schema(
     gatewayPaymentId: { type: String, default: null, index: true },
     gatewayMethod: { type: String, default: null }, // 'upi-collect' | 'checkout'
     gatewayVpa: { type: String, default: null },
+    // Exact rupees actually received, paise included (UPI QR top-ups:
+    // ₹1 of credits is paid as e.g. ₹1.26). `amount` is credits added,
+    // which also includes any first-top-up bonus.
+    paidAmount: { type: Number, default: null },
   },
   { timestamps: true },
 );

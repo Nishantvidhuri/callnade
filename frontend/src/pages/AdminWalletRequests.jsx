@@ -351,7 +351,7 @@ function RequestsTable({ items, isPayout, onApprove, onReject, onZoomQr }) {
               <tr className="text-neutral-700 bg-neutral-50">
                 <Th>User</Th>
                 <Th align="right">Wallet now</Th>
-                <Th align="right">Requested</Th>
+                <Th align="right">Amount</Th>
                 <Th align="center">Screenshot</Th>
                 <Th>{isPayout ? 'Pay to UPI' : 'UTR / Ref'}</Th>
                 <Th align="right">Action</Th>
@@ -421,7 +421,7 @@ function RequestCard({ r, isPayout, onApprove, onReject, onZoomQr }) {
         </div>
         <div className="text-right shrink-0">
           <p className="text-[10px] uppercase tracking-wide text-neutral-500 font-bold">
-            {r.type === 'withdraw' && r.feeRate > 0 ? 'Pay out' : 'Requested'}
+            {r.type === 'withdraw' && r.feeRate > 0 ? 'Pay out' : r.paidAmount != null ? 'Paid' : 'Requested'}
           </p>
           {r.type === 'withdraw' && r.feeRate > 0 && r.netAmount != null ? (
             <>
@@ -432,6 +432,15 @@ function RequestCard({ r, isPayout, onApprove, onReject, onZoomQr }) {
                 from ₹{fmtCredits(r.amount)}
                 <span className="text-neutral-400"> · </span>
                 <span className="text-amber-700">−{Math.round(r.feeRate * 100)}%</span>
+              </p>
+            </>
+          ) : r.paidAmount != null ? (
+            <>
+              <p className="text-xl font-bold tabular-nums text-ink">
+                ₹{Number(r.paidAmount).toFixed(2)}
+              </p>
+              <p className="text-[10px] tabular-nums text-neutral-500 mt-0.5">
+                paid · {fmtCredits(r.amount)} credits
               </p>
             </>
           ) : (
@@ -582,6 +591,15 @@ function Row({ r, isPayout, onApprove, onReject, onZoomQr }) {
               from ₹{fmtCredits(r.amount)}
               <span className="text-neutral-400"> · </span>
               <span className="text-amber-700">−{Math.round(r.feeRate * 100)}%</span>
+            </p>
+          </>
+        ) : r.paidAmount != null ? (
+          <>
+            <span className="font-bold tabular-nums text-ink">
+              ₹{Number(r.paidAmount).toFixed(2)}
+            </span>
+            <p className="text-[10px] tabular-nums text-neutral-500 mt-0.5 leading-tight">
+              paid · {fmtCredits(r.amount)} credits
             </p>
           </>
         ) : (

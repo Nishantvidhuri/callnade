@@ -420,13 +420,31 @@ function WalletRequestRow({ r, onZoomImage }) {
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
           <p className="font-semibold text-sm tabular-nums text-ink">
-            ₹{fmtCredits(r.amount)}{' '}
-            <span className="text-[11px] font-medium text-neutral-500">
-              · {isTopup ? 'Top-up' : 'Withdrawal'}
-            </span>
+            {isTopup && r.paidAmount != null ? (
+              <>
+                ₹{Number(r.paidAmount).toFixed(2)} paid{' '}
+                <span className="text-[11px] font-medium text-neutral-500">
+                  · {fmtCredits(r.amount)} credits added
+                </span>
+              </>
+            ) : (
+              <>
+                ₹{fmtCredits(r.amount)}{' '}
+                <span className="text-[11px] font-medium text-neutral-500">
+                  · {isTopup ? 'Top-up' : 'Withdrawal'}
+                </span>
+              </>
+            )}
           </p>
           <RequestStatus status={r.status} />
         </div>
+
+        {isTopup && r.gatewayMethod === 'upi-qr' && r.status === 'pending' && (
+          <p className="text-[11px] text-amber-700 mt-0.5">
+            Waiting for payment — if you've paid, it's credited automatically
+            once the bank confirms (usually under a minute).
+          </p>
+        )}
 
         {refOrUpi && (
           <p className="text-[11px] text-neutral-500 mt-0.5 break-all">

@@ -469,8 +469,23 @@ export async function createWithdrawRequest(
  * they've submitted and whether each one is still pending. Cap to the
  * latest 30 — older history isn't actionable.
  */
+// UPI QR orders are created the moment a user opens a QR, paid or not.
+// Until the bank alert confirms payment they aren't real requests:
+// keep them out of user history and the admin queue / stats (and out
+// of reach of a manual "Approve" that would credit unpaid money).
+const HIDE_UNPAID_UPI_QR = {
+  $nor: [{ gatewayMethod: 'upi-qr', status: { $ne: 'approved' } }],
+};
+
+// The user's own history keeps open UPI QR orders (shown as "waiting
+// for payment", so a payment made after closing the QR doesn't look
+// lost) and only drops the ones that expired unpaid.
+const HIDE_EXPIRED_UPI_QR = {
+  $nor: [{ gatewayMethod: 'upi-qr', status: 'rejected' }],
+};
+
 export async function listMyRequests(userId) {
-  const items = await WalletRequest.find({ userId })
+  const items = await WalletRequest.find({ userId, ...HIDE_EXPIRED_UPI_QR })
     .sort({ _id: -1 })
     .limit(30)
     .select('-qrData')
@@ -480,6 +495,8 @@ export async function listMyRequests(userId) {
       id: String(r._id),
       type: r.type,
       amount: r.amount,
+      paidAmount: r.paidAmount ?? null,
+      gatewayMethod: r.gatewayMethod || null,
       // Topup-specific:
       referenceId: r.referenceId,
       payerUpiId: r.payerUpiId,
@@ -520,7 +537,7 @@ export async function listMyRequests(userId) {
  */
 export async function adminListWalletRequests({ type, status, cursor, limit = 30 } = {}) {
   const lim = Math.min(Math.max(Number(limit) || 30, 1), 100);
-  const filter = {};
+  const filter = { ...HIDE_UNPAID_UPI_QR };
   if (type === 'topup' || type === 'withdraw') filter.type = type;
   if (status === 'pending' || status === 'approved' || status === 'rejected') {
     filter.status = status;
@@ -568,6 +585,7 @@ export async function adminListWalletRequests({ type, status, cursor, limit = 30
       id: String(r._id),
       type: r.type,
       amount: r.amount,
+      paidAmount: r.paidAmount ?? null,
       status: r.status,
       adminNote: r.adminNote,
       createdAt: r.createdAt,
@@ -611,11 +629,13 @@ export async function adminListWalletRequests({ type, status, cursor, limit = 30
 export async function adminWalletStats() {
   const [topupAggs, withdrawAggs] = await Promise.all([
     WalletRequest.aggregate([
-      { $match: { type: 'topup' } },
+      { $match: { type: 'topup', ...HIDE_UNPAID_UPI_QR } },
       {
         $group: {
           _id: '$status',
-          total: { $sum: '$amount' },
+          // Money actually received where known (UPI QR), else the
+          // credited amount (older / manual top-ups).
+          total: { $sum: { $ifNull: ['$paidAmount', '$amount'] } },
           count: { $sum: 1 },
         },
       },
@@ -685,6 +705,11 @@ export async function adminApproveTopup(adminId, requestId, { adminNote } = {}) 
   }
   if (request.status === 'rejected') {
     throw badRequest('This request was already rejected');
+  }
+  if (request.gatewayMethod === 'upi-qr') {
+    // Credited automatically once the bank alert matches; a manual
+    // approve here would credit money that may never have arrived.
+    throw badRequest('UPI QR top-ups are approved automatically once the payment arrives');
   }
   const user = await User.findById(request.userId);
   if (!user) throw badRequest('User not found');
@@ -1860,6 +1885,10 @@ async function settleUpiQrRequest(request, { via }) {
       );
       return { ok: false, status: 'pending', walletRequestId: String(request._id) };
     }
+    await WalletRequest.updateOne(
+      { _id: request._id, status: 'pending' },
+      { $set: { paidAmount: round2(Number(order.amount)) } },
+    );
     return creditCashfreeTopup(request._id, { via, gateway: 'upi-qr' });
   }
   if (order.status === 'expired') {
