@@ -10,7 +10,7 @@ import {
   Receipt,
 } from 'lucide-react';
 import { useIncomingCallsStore } from '../stores/incomingCalls.store.js';
-import { fmtCredits } from '../utils/formatCredits.js';
+import { fmtWallet } from '../utils/formatCredits.js';
 
 export default function HomeSidebar({ me, onLogout }) {
   const ringingCount = useIncomingCallsStore((s) => s.items.length);
@@ -83,7 +83,7 @@ export default function HomeSidebar({ me, onLogout }) {
                 {me.role === 'provider' ? 'Earnings' : 'Wallet'}
               </span>
               <span className="text-sm font-bold tabular-nums">
-                {fmtCredits(me.role === 'provider' ? me.earningsBalance : me.walletBalance)}{' '}
+                {fmtWallet(me.role === 'provider' ? me.earningsBalance : me.walletBalance)}{' '}
                 <span className="text-[10px] opacity-70 font-medium">credits</span>
               </span>
             </Link>

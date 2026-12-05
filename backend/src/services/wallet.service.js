@@ -1778,9 +1778,8 @@ export async function processCashfreeWebhook({ rawBody, signature, timestamp }) 
 // Talks to the upi-payment-page server (env.UPI_GATEWAY_URL). It
 // shows a QR for the platform's own UPI ID with unique paise added
 // (₹100 → ₹100.37) and flips the order to `paid` once the bank's
-// credit alert for that exact amount shows up. We credit the whole
-// rupee amount the user asked for; the extra paise are the price of
-// telling payments apart.
+// credit alert for that exact amount shows up. We credit exactly what
+// was paid, paise included, so the extra paise aren't lost.
 //
 // Crediting happens from two places: the browser polling
 // /wallet/upi/verify while the QR is up, and sweepUpiQrOrders() on a
@@ -1854,7 +1853,8 @@ export async function createUpiQrOrder(userId, { amount }) {
   return {
     walletRequestId: String(request._id),
     orderId: order.id,
-    credits: amt,
+    // Credits added = exact rupees paid, paise included (e.g. 100.37).
+    credits: round2(Number(order.amount)),
     payAmount: order.amount, // exact rupees incl. paise, e.g. "100.37"
     upiLink: order.upiLink,
     qrSvg: order.qrSvg,
@@ -1888,16 +1888,19 @@ async function settleUpiQrRequest(request, { via }) {
   if (order.status === 'paid') {
     // Sanity check: the paid amount's whole rupees must match the credits
     // requested. A mismatch means the order id points at the wrong order.
-    if (Math.floor(Number(order.amount)) !== Math.round(request.amount)) {
+    if (Math.floor(Number(order.amount)) !== Math.floor(request.amount)) {
       logger.error(
         { walletRequestId: String(request._id), order },
         'upi gateway amount mismatch — leaving for admin review',
       );
       return { ok: false, status: 'pending', walletRequestId: String(request._id) };
     }
+    // Credit exactly what was paid, paise included (₹1.25 → 1.25
+    // credits). creditCashfreeTopup adds any first-top-up bonus on top.
+    const paid = round2(Number(order.amount));
     await WalletRequest.updateOne(
       { _id: request._id, status: 'pending' },
-      { $set: { paidAmount: round2(Number(order.amount)) } },
+      { $set: { paidAmount: paid, amount: paid } },
     );
     return creditCashfreeTopup(request._id, { via, gateway: 'upi-qr' });
   }

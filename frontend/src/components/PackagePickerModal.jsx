@@ -3,7 +3,7 @@ import { Video, X, Wallet, Phone, AlertCircle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api } from '../services/api.js';
 import { useAuthStore } from '../stores/auth.store.js';
-import { fmtCredits } from '../utils/formatCredits.js';
+import { fmtCredits, fmtWallet } from '../utils/formatCredits.js';
 
 export default function PackagePickerModal({ peer, open, onClose, onStart, callTypeFilter }) {
   const me = useAuthStore((s) => s.user);
@@ -99,7 +99,7 @@ export default function PackagePickerModal({ peer, open, onClose, onStart, callT
                     Even the cheapest creator costs{' '}
                     <span className="font-bold">₹{fmtCredits(cheapestPerMin)}/min</span>
                     {' '}and you only have{' '}
-                    <span className="font-bold">₹{fmtCredits(balance)}</span>
+                    <span className="font-bold">₹{fmtWallet(balance)}</span>
                     {' '}in your wallet — top up to connect.
                   </p>
                 </div>
@@ -213,7 +213,7 @@ export default function PackagePickerModal({ peer, open, onClose, onStart, callT
             <span className="text-neutral-500 shrink-0">Your balance</span>
             <span className="font-bold tabular-nums text-emerald-700 inline-flex items-center gap-1">
               <Wallet size={11} />
-              {fmtCredits(balance)}
+              {fmtWallet(balance)}
             </span>
           </div>
           {/* Quick recharge — always visible so a viewer can top up

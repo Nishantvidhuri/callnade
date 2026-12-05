@@ -3,7 +3,7 @@ import {
   ShieldCheck, Camera, FileText, Download, AlertTriangle,
   Mail, Calendar, Wallet, Sparkles, User as UserIcon, Shield, Ban, Trash2,
 } from 'lucide-react';
-import { fmtCredits } from '../utils/formatCredits.js';
+import { fmtWallet } from '../utils/formatCredits.js';
 import { api } from '../services/api.js';
 import ConsentDocument from './ConsentDocument.jsx';
 
@@ -137,14 +137,14 @@ export default function AdminProfileInsert({ userId }) {
             <Cell label="Last seen" icon={UserIcon}>{fmtDate(data.lastSeenAt) || '—'}</Cell>
             <Cell label="Wallet" icon={Wallet}>
               <span className="text-emerald-700 font-bold">
-                {fmtCredits(data.walletBalance ?? 0)}
+                {fmtWallet(data.walletBalance ?? 0)}
               </span>{' '}
               credits
             </Cell>
             {(data.role === 'provider' || data.role === 'admin') && (
               <Cell label="Earnings" icon={Wallet}>
                 <span className="text-amber-700 font-bold">
-                  {fmtCredits(data.earningsBalance ?? 0)}
+                  {fmtWallet(data.earningsBalance ?? 0)}
                 </span>{' '}
                 credits
               </Cell>

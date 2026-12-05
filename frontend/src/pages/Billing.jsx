@@ -11,7 +11,7 @@ import { disconnectSocket } from '../services/socket.js';
 import HomeSidebar from '../components/HomeSidebar.jsx';
 import HomeBottomBar from '../components/HomeBottomBar.jsx';
 import MobileTopBar from '../components/MobileTopBar.jsx';
-import { fmtCredits } from '../utils/formatCredits.js';
+import { fmtCredits, fmtWallet } from '../utils/formatCredits.js';
 
 // Static merchant assets for the Add-credits flow. Razorpay's automated
 // path is parked (kept on the backend so we can re-enable later), and
@@ -424,7 +424,7 @@ function WalletRequestRow({ r, onZoomImage }) {
               <>
                 ₹{Number(r.paidAmount).toFixed(2)} paid{' '}
                 <span className="text-[11px] font-medium text-neutral-500">
-                  · {fmtCredits(r.amount)} credits added
+                  · {fmtWallet(r.amount)} credits added
                 </span>
               </>
             ) : (
@@ -554,7 +554,7 @@ function BalanceActionCard({
         <div className="min-w-0 flex-1">
           <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-500">{label}</p>
           <p className={`text-2xl font-bold tabular-nums leading-tight ${balanceCls}`}>
-            {fmtCredits(balance)}{' '}
+            {fmtWallet(balance)}{' '}
             <span className="text-sm font-medium text-neutral-500">credits</span>
           </p>
         </div>
@@ -1013,7 +1013,7 @@ function AddCreditsUpiQrForm({ balance, onClose, onSuccess }) {
                 : `Waiting for payment… ${mm}:${ss}`}
             </div>
             <p className="text-[11px] text-neutral-500">
-              {order.credits} credit{order.credits === 1 ? ' is' : 's are'} added automatically once the bank confirms (usually under a minute).
+              {fmtWallet(order.credits)} credits are added automatically once the bank confirms (usually under a minute).
               You can close this window — it will still be credited.
             </p>
           </>
@@ -1021,7 +1021,7 @@ function AddCreditsUpiQrForm({ balance, onClose, onSuccess }) {
 
         {status === 'approved' && (
           <div className="px-3 py-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-700 inline-flex items-center gap-2">
-            <Check size={16} /> Payment received — {order.credits} credits added.
+            <Check size={16} /> Payment received — {fmtWallet(order.credits)} credits added.
           </div>
         )}
         {status === 'expired' && (
@@ -1072,7 +1072,7 @@ function AddCreditsUpiQrForm({ balance, onClose, onSuccess }) {
           className="px-4 py-2.5 text-sm rounded-2xl border border-neutral-300 focus:outline-none focus:border-ink focus:ring-2 focus:ring-black/10 transition disabled:opacity-50"
         />
         <small className="text-[11px] text-neutral-500">
-          Current balance · {fmtCredits(balance)} credits
+          Current balance · {fmtWallet(balance)} credits
         </small>
       </label>
 
@@ -1193,7 +1193,7 @@ function AddCreditsCashfreeForm({ balance, onClose, onSuccess, user }) {
           className="px-4 py-2.5 text-sm rounded-2xl border border-neutral-300 focus:outline-none focus:border-ink focus:ring-2 focus:ring-black/10 transition disabled:opacity-50"
         />
         <small className="text-[11px] text-neutral-500">
-          Current balance · {fmtCredits(balance)} credits
+          Current balance · {fmtWallet(balance)} credits
         </small>
       </label>
 
@@ -1344,7 +1344,7 @@ function AddCreditsRazorpayForm({ balance, onClose, onSuccess, user }) {
           className="px-4 py-2.5 text-sm rounded-2xl border border-neutral-300 focus:outline-none focus:border-ink focus:ring-2 focus:ring-black/10 transition disabled:opacity-50"
         />
         <small className="text-[11px] text-neutral-500">
-          Current balance · {fmtCredits(balance)} credits
+          Current balance · {fmtWallet(balance)} credits
         </small>
       </label>
 
@@ -1614,7 +1614,7 @@ function AddCreditsForm({ balance, onClose, onSuccess }) {
             Wallet balance
           </p>
           <p className="text-2xl font-bold tabular-nums text-ink mt-0.5">
-            {fmtCredits(balance)}{' '}
+            {fmtWallet(balance)}{' '}
             <span className="text-sm font-medium text-neutral-500">credits</span>
           </p>
         </div>
@@ -1909,7 +1909,7 @@ function WithdrawForm({ balance, source = 'earnings', onClose, onSuccess }) {
           {source === 'referral' ? 'Referral wallet' : 'Earnings balance'}
         </p>
         <p className="text-2xl font-bold tabular-nums text-ink mt-0.5">
-          {fmtCredits(balance)}{' '}
+          {fmtWallet(balance)}{' '}
           <span className="text-sm font-medium text-neutral-500">credits</span>
         </p>
       </div>

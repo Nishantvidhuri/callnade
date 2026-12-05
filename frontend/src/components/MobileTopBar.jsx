@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Search, X, Wallet } from 'lucide-react';
 import { useAuthStore } from '../stores/auth.store.js';
 import ActiveToggle from './ActiveToggle.jsx';
-import { fmtCredits } from '../utils/formatCredits.js';
+import { fmtWallet } from '../utils/formatCredits.js';
 
 /**
  * Persistent top bar that appears on every non-chromeless route in
@@ -122,11 +122,11 @@ export default function MobileTopBar() {
             {me && (
               <Link
                 to="/billing"
-                title={`${fmtCredits(walletValue)} ${isProvider ? 'earnings' : 'credits'} — open billing`}
+                title={`${fmtWallet(walletValue)} ${isProvider ? 'earnings' : 'credits'} — open billing`}
                 className={`inline-flex items-center gap-1.5 h-10 px-3 rounded-full border text-xs font-bold tabular-nums shadow-sm transition shrink-0 ${walletCls}`}
               >
                 <Wallet size={13} strokeWidth={2.2} />
-                {fmtCredits(walletValue)}
+                {fmtWallet(walletValue)}
               </Link>
             )}
 

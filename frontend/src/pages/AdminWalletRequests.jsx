@@ -10,7 +10,7 @@ import { disconnectSocket } from '../services/socket.js';
 import HomeSidebar from '../components/HomeSidebar.jsx';
 import HomeBottomBar from '../components/HomeBottomBar.jsx';
 import MobileTopBar from '../components/MobileTopBar.jsx';
-import { fmtCredits } from '../utils/formatCredits.js';
+import { fmtCredits, fmtWallet } from '../utils/formatCredits.js';
 
 /**
  * Admin wallet-request review queue rendered as a single table with
@@ -446,7 +446,7 @@ function RequestCard({ r, isPayout, onApprove, onReject, onZoomQr }) {
 
       {/* Three-column metric strip: wallet / requested / screenshot. */}
       <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-neutral-50 border border-neutral-100 p-2.5 text-center">
-        <Metric label="Wallet now" value={`${fmtCredits(balance)}`} />
+        <Metric label="Wallet now" value={`${fmtWallet(balance)}`} />
         <Metric
           label={r.type === 'withdraw' && r.feeRate > 0 ? 'Pay out' : 'Requested'}
           value={`₹${fmtCredits(
@@ -568,7 +568,7 @@ function Row({ r, isPayout, onApprove, onReject, onZoomQr }) {
       </Td>
       <Td align="right">
         <span className="font-mono tabular-nums text-neutral-700">
-          {fmtCredits(balance)}
+          {fmtWallet(balance)}
         </span>
       </Td>
       <Td align="right">
