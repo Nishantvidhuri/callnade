@@ -351,7 +351,7 @@ function RequestsTable({ items, isPayout, onApprove, onReject, onZoomQr }) {
               <tr className="text-neutral-700 bg-neutral-50">
                 <Th>User</Th>
                 <Th align="right">Wallet now</Th>
-                <Th align="right">Amount</Th>
+                <Th align="right">{isPayout ? 'Amount' : 'You received'}</Th>
                 <Th align="center">Screenshot</Th>
                 <Th>{isPayout ? 'Pay to UPI' : 'UTR / Ref'}</Th>
                 <Th align="right">Action</Th>
@@ -421,7 +421,7 @@ function RequestCard({ r, isPayout, onApprove, onReject, onZoomQr }) {
         </div>
         <div className="text-right shrink-0">
           <p className="text-[10px] uppercase tracking-wide text-neutral-500 font-bold">
-            {r.type === 'withdraw' && r.feeRate > 0 ? 'Pay out' : r.paidAmount != null ? 'Paid' : 'Requested'}
+            {r.type === 'withdraw' && r.feeRate > 0 ? 'Pay out' : r.gatewayMethod === 'upi-qr' ? 'You received' : 'Requested'}
           </p>
           {r.type === 'withdraw' && r.feeRate > 0 && r.netAmount != null ? (
             <>
@@ -434,15 +434,8 @@ function RequestCard({ r, isPayout, onApprove, onReject, onZoomQr }) {
                 <span className="text-amber-700">−{Math.round(r.feeRate * 100)}%</span>
               </p>
             </>
-          ) : r.paidAmount != null ? (
-            <>
-              <p className="text-xl font-bold tabular-nums text-ink">
-                ₹{Number(r.paidAmount).toFixed(2)}
-              </p>
-              <p className="text-[10px] tabular-nums text-neutral-500 mt-0.5">
-                paid · {fmtCredits(r.amount)} credits
-              </p>
-            </>
+          ) : r.gatewayMethod === 'upi-qr' ? (
+            <UpiReceived r={r} large />
           ) : (
             <p className="text-xl font-bold tabular-nums text-ink">
               ₹{fmtCredits(r.amount)}
@@ -553,7 +546,7 @@ function Row({ r, isPayout, onApprove, onReject, onZoomQr }) {
   return (
     <tr
       className={`border-t border-neutral-100 ${
-        isPending ? 'hover:bg-neutral-50/60' : 'opacity-60'
+        isPending || r.status === 'approved' ? 'hover:bg-neutral-50/60' : 'opacity-60'
       }`}
     >
       <Td>
@@ -593,15 +586,8 @@ function Row({ r, isPayout, onApprove, onReject, onZoomQr }) {
               <span className="text-amber-700">−{Math.round(r.feeRate * 100)}%</span>
             </p>
           </>
-        ) : r.paidAmount != null ? (
-          <>
-            <span className="font-bold tabular-nums text-ink">
-              ₹{Number(r.paidAmount).toFixed(2)}
-            </span>
-            <p className="text-[10px] tabular-nums text-neutral-500 mt-0.5 leading-tight">
-              paid · {fmtCredits(r.amount)} credits
-            </p>
-          </>
+        ) : r.gatewayMethod === 'upi-qr' ? (
+          <UpiReceived r={r} />
         ) : (
           <span className="font-bold tabular-nums text-ink">
             ₹{fmtCredits(r.amount)}
@@ -624,6 +610,11 @@ function Row({ r, isPayout, onApprove, onReject, onZoomQr }) {
       <Td>
         {refOrUpi ? (
           <CopyValue value={refOrUpi} />
+        ) : r.gatewayMethod === 'upi-qr' ? (
+          <span className="text-[11px] text-neutral-500">
+            UPI QR · auto
+            <span className="block font-mono text-neutral-400">{r.gatewayOrderId}</span>
+          </span>
         ) : (
           <span className="text-neutral-300">—</span>
         )}
@@ -651,6 +642,43 @@ function Row({ r, isPayout, onApprove, onReject, onZoomQr }) {
         )}
       </Td>
     </tr>
+  );
+}
+
+/**
+ * UPI QR top-up: what actually reached the bank (paise included) and the
+ * credits that went into the wallet (incl. any first-top-up bonus). An
+ * approved UPI row with no paidAmount was approved by hand without a
+ * matching bank alert, so flag it.
+ */
+function UpiReceived({ r, large = false }) {
+  const big = large ? 'text-xl' : '';
+  if (r.paidAmount != null) {
+    return (
+      <>
+        <span className={`block font-bold tabular-nums text-emerald-700 ${big}`}>
+          ₹{Number(r.paidAmount).toFixed(2)}
+        </span>
+        <span className="block text-[10px] tabular-nums text-neutral-500 mt-0.5 leading-tight">
+          +{fmtCredits(r.amount)} credits added
+        </span>
+      </>
+    );
+  }
+  if (r.status === 'approved') {
+    return (
+      <>
+        <span className={`block font-bold tabular-nums text-rose-600 ${big}`}>₹0.00</span>
+        <span className="block text-[10px] text-rose-600 mt-0.5 leading-tight">
+          No payment received · +{fmtCredits(r.amount)} credits given by hand
+        </span>
+      </>
+    );
+  }
+  return (
+    <span className={`block font-bold tabular-nums text-neutral-500 ${big}`}>
+      Waiting · {fmtCredits(r.amount)} credits
+    </span>
   );
 }
 

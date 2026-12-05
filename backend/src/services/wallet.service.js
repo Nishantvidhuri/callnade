@@ -635,7 +635,17 @@ export async function adminWalletStats() {
           _id: '$status',
           // Money actually received where known (UPI QR), else the
           // credited amount (older / manual top-ups).
-          total: { $sum: { $ifNull: ['$paidAmount', '$amount'] } },
+          // UPI QR rows count only money that actually arrived, so a
+          // row approved by hand without a bank alert adds ₹0.
+          total: {
+            $sum: {
+              $cond: [
+                { $eq: ['$gatewayMethod', 'upi-qr'] },
+                { $ifNull: ['$paidAmount', 0] },
+                '$amount',
+              ],
+            },
+          },
           count: { $sum: 1 },
         },
       },
