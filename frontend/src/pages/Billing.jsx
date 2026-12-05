@@ -794,6 +794,70 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
 }
 
 /**
+ * Render the order's QR (SVG) to a PNG and hand it to the phone: the
+ * share sheet ("Save image") where supported, else a plain download.
+ * PNG because UPI apps' "scan from gallery" can't read SVG files.
+ */
+async function saveQrImage(order) {
+  const size = 720;
+  const img = new Image();
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(order.qrSvg)}`;
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size + 120;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 40, 40, size - 80, size - 80);
+  ctx.fillStyle = '#111';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 44px system-ui, sans-serif';
+  ctx.fillText(`Pay exactly ₹${order.payAmount}`, size / 2, size + 20);
+  ctx.font = '28px system-ui, sans-serif';
+  ctx.fillText(order.upiId, size / 2, size + 70);
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+  const file = new File([blob], `callnade-pay-${order.payAmount}.png`, { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Payment QR' });
+      return;
+    } catch { /* cancelled — fall through to download */ }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function CopyRow({ label, value }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(String(value));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* clipboard blocked — value is still visible */ }
+  };
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0">
+        <p className="text-[10px] uppercase tracking-wide text-neutral-500">{label}</p>
+        <p className="text-sm font-semibold truncate tabular-nums">{value}</p>
+      </div>
+      <button
+        type="button"
+        onClick={copy}
+        className="shrink-0 px-3 py-1.5 text-xs font-bold rounded-full border border-neutral-200 hover:border-tinder hover:text-tinder transition"
+      >
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  );
+}
+
+/**
  * UPI QR top-up flow (self-hosted gateway):
  *   1. POST /wallet/upi/order { amount } → backend returns a QR for
  *      the exact amount to pay (whole credits + unique paise).
@@ -902,12 +966,28 @@ function AddCreditsUpiQrForm({ balance, onClose, onSuccess }) {
             <p className="text-xs text-neutral-500">
               to <strong className="text-ink">{order.payeeName}</strong> · {order.upiId}
             </p>
-            <a
-              href={order.upiLink}
-              className="sm:hidden block w-full px-5 py-3 text-sm font-bold rounded-full text-white bg-tinder shadow-md shadow-tinder/30"
-            >
-              Open UPI app
-            </a>
+            {/* No upi:// "open app" link: UPI apps now block or warn on
+                payment links to a personal UPI ID. Scanning a QR or typing
+                the UPI ID is allowed, so offer those on phones. */}
+            <div className="sm:hidden space-y-2 text-left">
+              <button
+                type="button"
+                onClick={() => saveQrImage(order)}
+                className="w-full px-5 py-3 text-sm font-bold rounded-full text-white bg-tinder shadow-md shadow-tinder/30"
+              >
+                Save QR to phone
+              </button>
+              <p className="text-[11px] text-neutral-500 text-center">
+                Then open GPay / PhonePe / Paytm → Scan → pick the QR from your gallery.
+              </p>
+              <div className="rounded-2xl border border-neutral-200 p-3 space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-neutral-500">
+                  Or pay to UPI ID
+                </p>
+                <CopyRow label="UPI ID" value={order.upiId} />
+                <CopyRow label="Exact amount" value={order.payAmount} />
+              </div>
+            </div>
             <div className="flex items-center justify-center gap-2 text-sm text-neutral-600">
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
               {status === 'late'
