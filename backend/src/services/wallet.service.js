@@ -1411,34 +1411,39 @@ function cashfreeHeaders() {
 }
 
 /**
- * Credit a Cashfree top-up exactly once. Shared by verifyCashfreeOrder
- * and the webhook so both paths apply the same first-payment bonus +
- * referral payout. Re-reads the request inside so two racing callers
- * (verify + webhook) can't double-credit.
+ * Credit a gateway top-up (Cashfree or UPI QR) exactly once. Shared by
+ * the verify, webhook and sweep paths so all apply the same
+ * first-payment bonus + referral payout. The pending → approved flip is
+ * a single atomic update, so two racing callers can't double-credit:
+ * only the one whose update matched does the crediting.
  */
-async function creditCashfreeTopup(requestId, { via = 'verify' } = {}) {
-  const fresh = await WalletRequest.findById(requestId);
-  if (!fresh) throw badRequest('Wallet request not found');
-  if (fresh.status === 'approved') {
-    const u = await User.findById(fresh.userId).select('walletBalance').lean();
+async function creditCashfreeTopup(requestId, { via = 'verify', gateway = 'cashfree' } = {}) {
+  const fresh = await WalletRequest.findOneAndUpdate(
+    { _id: requestId, type: 'topup', status: 'pending' },
+    { $set: { status: 'approved', actionedAt: new Date() } },
+    { new: true },
+  );
+  if (!fresh) {
+    const existing = await WalletRequest.findById(requestId).lean();
+    if (!existing) throw badRequest('Wallet request not found');
+    if (existing.status === 'rejected') {
+      throw badRequest('This top-up was already rejected');
+    }
+    const u = await User.findById(existing.userId).select('walletBalance').lean();
     return {
       ok: true,
       status: 'approved',
       walletBalance: round2(u?.walletBalance || 0),
-      walletRequestId: String(fresh._id),
+      walletRequestId: String(existing._id),
       alreadyApproved: true,
     };
   }
-  if (fresh.status === 'rejected') {
-    throw badRequest('This top-up was already rejected');
-  }
 
-  const user = await User.findById(fresh.userId);
-  if (!user) throw badRequest('User not found');
-
-  // First-payment bonus mirrors the Razorpay webhook path.
+  // First-payment bonus mirrors the Razorpay webhook path. Excludes
+  // this request, which was just flipped to approved above.
   const priorApproved = await WalletRequest.countDocuments({
-    userId: user._id,
+    _id: { $ne: fresh._id },
+    userId: fresh.userId,
     type: 'topup',
     status: 'approved',
   });
@@ -1448,15 +1453,30 @@ async function creditCashfreeTopup(requestId, { via = 'verify' } = {}) {
   const baseAmount = fresh.amount;
   const finalCredit = round2(baseAmount + bonus);
 
-  user.walletBalance = round2((user.walletBalance || 0) + finalCredit);
-  await user.save();
+  // Atomic increment, rounded to 2 dp in the same update.
+  const user = await User.findOneAndUpdate(
+    { _id: fresh.userId },
+    [{
+      $set: {
+        walletBalance: {
+          $round: [{ $add: [{ $ifNull: ['$walletBalance', 0] }, finalCredit] }, 2],
+        },
+      },
+    }],
+    { new: true },
+  );
+  if (!user) {
+    // Undo the claim so an admin can still action it.
+    fresh.status = 'pending';
+    fresh.actionedAt = null;
+    await fresh.save();
+    throw badRequest('User not found');
+  }
 
-  fresh.status = 'approved';
   fresh.amount = finalCredit;
-  fresh.actionedAt = new Date();
   fresh.adminNote = isFirstTopup
-    ? `cashfree-${via}:paid · first-payment-bonus:+${FIRST_TOPUP_BONUS}`
-    : `cashfree-${via}:paid`;
+    ? `${gateway}-${via}:paid · first-payment-bonus:+${FIRST_TOPUP_BONUS}`
+    : `${gateway}-${via}:paid`;
   await fresh.save();
 
   logger.info(
@@ -1467,7 +1487,7 @@ async function creditCashfreeTopup(requestId, { via = 'verify' } = {}) {
       bonus,
       via,
     },
-    'cashfree topup approved',
+    `${gateway} topup approved`,
   );
 
   // Referral payout — fires once, on the user's first approved top-up.
@@ -1716,6 +1736,203 @@ export async function processCashfreeWebhook({ rawBody, signature, timestamp }) 
     return { ok: true, status: 'rejected', walletRequestId: String(request._id) };
   }
   return { ok: true, reason: 'ignored', type };
+}
+
+// ─── UPI QR (self-hosted gateway) ──────────────────────────────────
+//
+// Talks to the upi-payment-page server (env.UPI_GATEWAY_URL). It
+// shows a QR for the platform's own UPI ID with unique paise added
+// (₹100 → ₹100.37) and flips the order to `paid` once the bank's
+// credit alert for that exact amount shows up. We credit the whole
+// rupee amount the user asked for; the extra paise are the price of
+// telling payments apart.
+//
+// Crediting happens from two places: the browser polling
+// /wallet/upi/verify while the QR is up, and sweepUpiQrOrders() on a
+// timer so a user who closes the tab after paying still gets credited.
+
+const UPI_GATEWAY_METHOD = 'upi-qr';
+// Gateway keeps watching for late alerts 30 min past the 15-min QR.
+// Sweep a little longer than that, then stop asking.
+const UPI_SWEEP_WINDOW_MS = 60 * 60 * 1000;
+
+function upiGatewayConfigured() {
+  return !!env.UPI_GATEWAY_URL;
+}
+
+async function upiGateway(path, init) {
+  const base = env.UPI_GATEWAY_URL.replace(/\/+$/, '');
+  const res = await fetch(`${base}${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error || `UPI gateway HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+/**
+ * Step 1: create a pending WalletRequest + a gateway order. Returns the
+ * QR (SVG), the UPI deep link and the exact amount to pay.
+ */
+export async function createUpiQrOrder(userId, { amount }) {
+  if (!upiGatewayConfigured()) {
+    throw internal('UPI QR payments are not configured on this server');
+  }
+  const amt = Number(amount);
+  // The gateway adds paise to a whole-rupee amount, so whole credits only.
+  if (!Number.isInteger(amt) || amt < 1) {
+    throw badRequest('Enter a whole number of credits (at least 1)');
+  }
+  if (amt > 100_000) throw badRequest('Maximum UPI top-up is ₹1,00,000');
+
+  let order;
+  try {
+    order = await upiGateway('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({ amount: amt }),
+    });
+  } catch (err) {
+    logger.error({ err, userId }, 'upi gateway order create failed');
+    throw badRequest(
+      err.status === 429
+        ? 'Too many open payments at this amount — try a different amount or wait a few minutes'
+        : 'UPI payments are unavailable right now — try again',
+    );
+  }
+
+  const request = await WalletRequest.create({
+    userId,
+    type: 'topup',
+    amount: amt,
+    status: 'pending',
+    gatewayMethod: UPI_GATEWAY_METHOD,
+    gatewayOrderId: order.id,
+    gatewayVpa: order.upiId || null,
+  });
+
+  return {
+    walletRequestId: String(request._id),
+    orderId: order.id,
+    credits: amt,
+    payAmount: order.amount, // exact rupees incl. paise, e.g. "100.37"
+    upiLink: order.upiLink,
+    qrSvg: order.qrSvg,
+    upiId: order.upiId,
+    payeeName: order.payeeName,
+    expiresAt: order.expiresAt,
+  };
+}
+
+/**
+ * Ask the gateway about one pending UPI QR request and credit / expire
+ * it. Never trusts the browser: the paid status comes from the gateway.
+ */
+async function settleUpiQrRequest(request, { via }) {
+  let order;
+  try {
+    order = await upiGateway(`/api/orders/${encodeURIComponent(request.gatewayOrderId)}`);
+  } catch (err) {
+    if (err.status === 404) {
+      // Gateway lost the order (orders.json wiped) — can't confirm.
+      await WalletRequest.updateOne(
+        { _id: request._id, status: 'pending' },
+        { $set: { status: 'rejected', actionedAt: new Date(), adminNote: 'upi-qr:order-missing-at-gateway' } },
+      );
+      return { ok: false, status: 'expired', walletRequestId: String(request._id) };
+    }
+    logger.warn({ err, walletRequestId: String(request._id) }, 'upi gateway status check failed');
+    return { ok: false, status: 'pending', walletRequestId: String(request._id) };
+  }
+
+  if (order.status === 'paid') {
+    // Sanity check: the paid amount's whole rupees must match the credits
+    // requested. A mismatch means the order id points at the wrong order.
+    if (Math.floor(Number(order.amount)) !== Math.round(request.amount)) {
+      logger.error(
+        { walletRequestId: String(request._id), order },
+        'upi gateway amount mismatch — leaving for admin review',
+      );
+      return { ok: false, status: 'pending', walletRequestId: String(request._id) };
+    }
+    return creditCashfreeTopup(request._id, { via, gateway: 'upi-qr' });
+  }
+  if (order.status === 'expired') {
+    await WalletRequest.updateOne(
+      { _id: request._id, status: 'pending' },
+      { $set: { status: 'rejected', actionedAt: new Date(), adminNote: 'upi-qr:expired-unpaid' } },
+    );
+    return { ok: false, status: 'expired', walletRequestId: String(request._id) };
+  }
+  // 'pending' (QR still valid) or 'late' (QR expired, still watching).
+  return {
+    ok: false,
+    status: order.status,
+    walletRequestId: String(request._id),
+    lastCheckOk: order.lastCheck?.ok ?? null,
+  };
+}
+
+/** Step 2: the browser polls this while the QR is on screen. */
+export async function verifyUpiQrOrder(userId, { walletRequestId }) {
+  const request = await WalletRequest.findOne({
+    _id: walletRequestId,
+    userId,
+    type: 'topup',
+    gatewayMethod: UPI_GATEWAY_METHOD,
+  });
+  if (!request) throw badRequest('Wallet request not found');
+  if (request.status === 'approved') {
+    const u = await User.findById(userId).select('walletBalance').lean();
+    return {
+      ok: true,
+      status: 'approved',
+      walletBalance: round2(u?.walletBalance || 0),
+      walletRequestId: String(request._id),
+      alreadyApproved: true,
+    };
+  }
+  if (request.status === 'rejected') {
+    return { ok: false, status: 'expired', walletRequestId: String(request._id) };
+  }
+  if (!upiGatewayConfigured()) {
+    throw internal('UPI QR payments are not configured on this server');
+  }
+  return settleUpiQrRequest(request, { via: 'verify' });
+}
+
+/**
+ * Background sweep: settle every recent pending UPI QR request, so a
+ * payment is credited even if the user closed the page. Returns how
+ * many were credited.
+ */
+export async function sweepUpiQrOrders() {
+  if (!upiGatewayConfigured()) return 0;
+  const pending = await WalletRequest.find({
+    type: 'topup',
+    status: 'pending',
+    gatewayMethod: UPI_GATEWAY_METHOD,
+    createdAt: { $gte: new Date(Date.now() - UPI_SWEEP_WINDOW_MS) },
+  }).limit(200);
+  let credited = 0;
+  for (const r of pending) {
+    try {
+      const result = await settleUpiQrRequest(r, { via: 'sweep' });
+      if (result.status === 'approved' && !result.alreadyApproved) credited += 1;
+    } catch (err) {
+      logger.error({ err, walletRequestId: String(r._id) }, 'upi sweep failed for request');
+    }
+  }
+  return credited;
+}
+
+export function getUpiQrEnabled() {
+  return upiGatewayConfigured();
 }
 
 

@@ -64,6 +64,19 @@ const cashfreeVerifySchema = z.object({
 router.post('/cashfree/order', requireAuth, validate(cashfreeOrderSchema), asyncHandler(wallet.createCashfreeOrder));
 router.post('/cashfree/verify', requireAuth, validate(cashfreeVerifySchema), asyncHandler(wallet.verifyCashfreeOrder));
 
+// UPI QR (self-hosted gateway, env.UPI_GATEWAY_URL):
+//   1) POST /wallet/upi/order  → QR for the exact amount to pay.
+//   2) POST /wallet/upi/verify → browser polls every few seconds; the
+//      server asks the gateway and credits once the bank alert matched.
+const upiQrOrderSchema = z.object({
+  body: z.object({ amount: z.number().int().positive() }),
+});
+const upiQrVerifySchema = z.object({
+  body: z.object({ walletRequestId: z.string().min(1) }),
+});
+router.post('/upi/order', requireAuth, validate(upiQrOrderSchema), asyncHandler(wallet.createUpiQrOrder));
+router.post('/upi/verify', requireAuth, validate(upiQrVerifySchema), asyncHandler(wallet.verifyUpiQrOrder));
+
 // UPI Collect (S2S): user enters their UPI ID or phone, server pushes a
 // "collect" request via Razorpay so the user gets a prompt inside their
 // UPI app. /poll-status is hit by the browser every few seconds while

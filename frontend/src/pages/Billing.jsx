@@ -692,18 +692,25 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
         const cfg = {
           razorpayEnabled: r.data?.razorpayEnabled !== false, // default ON
           cashfreeEnabled: r.data?.cashfreeEnabled === true, // default OFF
+          upiQrEnabled: r.data?.upiQrEnabled === true, // default OFF
         };
         setConfig(cfg);
-        // Prefer Cashfree, then Razorpay, then manual.
+        // Prefer UPI QR (no gateway fees), then Cashfree, Razorpay, manual.
         setTab(
-          cfg.cashfreeEnabled ? 'cashfree' : cfg.razorpayEnabled ? 'razorpay' : 'manual',
+          cfg.upiQrEnabled
+            ? 'upi'
+            : cfg.cashfreeEnabled
+              ? 'cashfree'
+              : cfg.razorpayEnabled
+                ? 'razorpay'
+                : 'manual',
         );
       })
       .catch(() => {
         // Config fetch failed — fail-open to manual so the user can
         // still top up.
         if (!cancelled) {
-          setConfig({ razorpayEnabled: false, cashfreeEnabled: false });
+          setConfig({ razorpayEnabled: false, cashfreeEnabled: false, upiQrEnabled: false });
           setTab('manual');
         }
       });
@@ -719,10 +726,16 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
     );
   }
 
+  // When our own UPI QR gateway is on, it's the only option. The other
+  // gateways are only offered as a fallback when it isn't configured.
   const tabs = [];
-  if (config.cashfreeEnabled) tabs.push({ key: 'cashfree', label: 'Instant · Cashfree' });
-  if (config.razorpayEnabled) tabs.push({ key: 'razorpay', label: 'Instant · Razorpay' });
-  tabs.push({ key: 'manual', label: 'QR + Reference' });
+  if (config.upiQrEnabled) {
+    tabs.push({ key: 'upi', label: 'Instant · UPI QR' });
+  } else {
+    if (config.cashfreeEnabled) tabs.push({ key: 'cashfree', label: 'Instant · Cashfree' });
+    if (config.razorpayEnabled) tabs.push({ key: 'razorpay', label: 'Instant · Razorpay' });
+    tabs.push({ key: 'manual', label: 'QR + Reference' });
+  }
 
   return (
     <div className="space-y-3">
@@ -748,7 +761,13 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
         </div>
       )}
 
-      {tab === 'cashfree' ? (
+      {tab === 'upi' ? (
+        <AddCreditsUpiQrForm
+          balance={balance}
+          onClose={onClose}
+          onSuccess={onSuccess}
+        />
+      ) : tab === 'cashfree' ? (
         <AddCreditsCashfreeForm
           balance={balance}
           onClose={onClose}
@@ -771,6 +790,222 @@ function AddCreditsDispatcher({ balance, onClose, onSuccess, user }) {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * UPI QR top-up flow (self-hosted gateway):
+ *   1. POST /wallet/upi/order { amount } → backend returns a QR for
+ *      the exact amount to pay (whole credits + unique paise).
+ *   2. User scans / opens their UPI app and pays that exact amount.
+ *   3. Poll POST /wallet/upi/verify every few seconds. The backend asks
+ *      the gateway, which matches the bank's credit alert, and credits
+ *      the wallet. The browser never decides that a payment happened.
+ */
+function AddCreditsUpiQrForm({ balance, onClose, onSuccess }) {
+  const [amount, setAmount] = useState(100);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState(null);
+  const [order, setOrder] = useState(null);
+  const [status, setStatus] = useState(null); // pending | late | approved | expired
+  const [now, setNow] = useState(Date.now());
+  const num = Number(amount) || 0;
+  const validAmount = Number.isInteger(num) && num >= 1;
+  // Parent passes inline callbacks; keep them in refs so a parent
+  // re-render doesn't restart the poll timer.
+  const onCloseRef = useRef(onClose);
+  const onSuccessRef = useRef(onSuccess);
+  onCloseRef.current = onClose;
+  onSuccessRef.current = onSuccess;
+
+  // Poll the backend while a QR is open.
+  useEffect(() => {
+    if (!order || status === 'approved' || status === 'expired') return undefined;
+    let stopped = false;
+    const check = async () => {
+      try {
+        const { data } = await api.post('/wallet/upi/verify', {
+          walletRequestId: order.walletRequestId,
+        });
+        if (stopped) return;
+        if (data.status === 'approved') {
+          try {
+            const { data: me } = await api.get('/users/me');
+            const fresh = me?.user || me;
+            const current = useAuthStore.getState().user;
+            useAuthStore.getState().setUser({ ...current, ...fresh });
+          } catch { /* non-fatal */ }
+          setStatus('approved');
+          onSuccessRef.current?.(data);
+          setTimeout(() => onCloseRef.current?.(), 1500);
+        } else {
+          setStatus(data.status);
+        }
+      } catch { /* transient — keep polling */ }
+    };
+    const id = setInterval(check, 4000);
+    return () => { stopped = true; clearInterval(id); };
+  }, [order, status]);
+
+  // Countdown tick.
+  useEffect(() => {
+    if (!order) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [order]);
+
+  const start = async (e) => {
+    e.preventDefault();
+    setError(null);
+    if (!validAmount) return setError('Enter a whole number of credits (at least 1)');
+    setSubmitting(true);
+    try {
+      const { data } = await api.post('/wallet/upi/order', { amount: num });
+      setOrder(data);
+      setStatus('pending');
+    } catch (err) {
+      setError(err.message || 'Could not create the UPI payment');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const reset = () => {
+    setOrder(null);
+    setStatus(null);
+    setError(null);
+  };
+
+  if (order) {
+    const left = Math.max(0, Math.floor((order.expiresAt - now) / 1000));
+    const mm = String(Math.floor(left / 60)).padStart(2, '0');
+    const ss = String(left % 60).padStart(2, '0');
+    const qrSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(order.qrSvg)}`;
+
+    return (
+      <div className="space-y-4 text-center">
+        <div>
+          <p className="text-[11px] uppercase tracking-wide text-neutral-500 font-bold">Pay exactly</p>
+          <p className="text-3xl font-extrabold tabular-nums">₹{order.payAmount}</p>
+          <p className="mt-1 inline-block px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-700">
+            Including the paise — that's how we spot your payment
+          </p>
+        </div>
+
+        {status !== 'approved' && status !== 'expired' && (
+          <>
+            <img
+              src={qrSrc}
+              alt={`UPI QR code to pay ₹${order.payAmount}`}
+              className="mx-auto w-52 h-52 rounded-2xl border border-neutral-200 bg-white p-2"
+            />
+            <p className="text-xs text-neutral-500">
+              to <strong className="text-ink">{order.payeeName}</strong> · {order.upiId}
+            </p>
+            <a
+              href={order.upiLink}
+              className="sm:hidden block w-full px-5 py-3 text-sm font-bold rounded-full text-white bg-tinder shadow-md shadow-tinder/30"
+            >
+              Open UPI app
+            </a>
+            <div className="flex items-center justify-center gap-2 text-sm text-neutral-600">
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+              {status === 'late'
+                ? 'QR expired — still watching for your payment…'
+                : `Waiting for payment… ${mm}:${ss}`}
+            </div>
+            <p className="text-[11px] text-neutral-500">
+              {order.credits} credit{order.credits === 1 ? ' is' : 's are'} added automatically once the bank confirms (usually under a minute).
+              You can close this window — it will still be credited.
+            </p>
+          </>
+        )}
+
+        {status === 'approved' && (
+          <div className="px-3 py-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-700 inline-flex items-center gap-2">
+            <Check size={16} /> Payment received — {order.credits} credits added.
+          </div>
+        )}
+        {status === 'expired' && (
+          <div className="space-y-3">
+            <div role="alert" className="px-3 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
+              This QR expired without a matching payment. If you paid, contact support with your UPI reference.
+            </div>
+            <button
+              type="button"
+              onClick={reset}
+              className="w-full px-5 py-3 text-sm font-bold rounded-full border border-neutral-200 hover:bg-neutral-50 transition"
+            >
+              Start again
+            </button>
+          </div>
+        )}
+        {(status === 'pending' || status === 'late') && (
+          <button
+            type="button"
+            onClick={reset}
+            className="text-xs font-semibold text-neutral-500 hover:text-ink"
+          >
+            Change amount
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={start} className="space-y-4">
+      <div className="rounded-2xl bg-brand-50 border border-brand-100 p-4 text-[12px] text-brand-700">
+        Scan a QR with any UPI app (GPay, PhonePe, Paytm…). Your wallet is
+        credited automatically once the payment reaches us.
+      </div>
+
+      <label className="flex flex-col gap-1.5">
+        <span className="text-xs font-bold uppercase tracking-wide text-neutral-700">
+          Amount (credits)
+        </span>
+        <input
+          type="number"
+          min={1}
+          step={1}
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          disabled={submitting}
+          className="px-4 py-2.5 text-sm rounded-2xl border border-neutral-300 focus:outline-none focus:border-ink focus:ring-2 focus:ring-black/10 transition disabled:opacity-50"
+        />
+        <small className="text-[11px] text-neutral-500">
+          Current balance · {fmtCredits(balance)} credits
+        </small>
+      </label>
+
+      <div className="grid grid-cols-3 gap-2">
+        {[100, 500, 1000].map((v) => (
+          <button
+            key={v}
+            type="button"
+            onClick={() => setAmount(v)}
+            disabled={submitting}
+            className="px-3 py-2 text-sm font-semibold rounded-full border border-neutral-200 hover:border-tinder hover:text-tinder transition disabled:opacity-50"
+          >
+            ₹{v}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div role="alert" className="px-3 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
+          {error}
+        </div>
+      )}
+
+      <button
+        type="submit"
+        disabled={!validAmount || submitting}
+        className="w-full px-5 py-3 text-sm font-bold rounded-full text-white bg-tinder shadow-md shadow-tinder/30 hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition"
+      >
+        {submitting ? 'Creating QR…' : `Show QR for ₹${validAmount ? num : 0}`}
+      </button>
+    </form>
   );
 }
 

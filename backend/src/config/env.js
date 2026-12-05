@@ -51,6 +51,14 @@ const schema = z.object({
   CASHFREE_SECRET_KEY: z.string().default(''),
   CASHFREE_MODE: z.enum(['production', 'sandbox']).default('production'),
 
+  // Self-hosted UPI QR gateway (the upi-payment-page server). It makes
+  // a QR for our own UPI ID with unique paise and marks the order paid
+  // when the bank's credit alert arrives. Base URL only, e.g.
+  // http://localhost:4242. Empty = the UPI QR tab is hidden. Keep this
+  // server private (localhost / internal network): callnade trusts
+  // its "paid" status.
+  UPI_GATEWAY_URL: z.string().default(''),
+
   // Public base URL of the site — used to build the Cashfree
   // return_url the user lands on after paying.
   APP_BASE_URL: z.string().default('https://callnade.site'),

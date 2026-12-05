@@ -160,6 +160,29 @@ export async function cashfreeWebhook(req, res) {
 }
 
 /**
+ * UPI QR top-up flow (self-hosted gateway):
+ *   POST /wallet/upi/order  → pending WalletRequest + QR for the exact
+ *     amount (whole credits + unique paise).
+ *   POST /wallet/upi/verify → browser polls; server asks the gateway
+ *     and credits once the bank alert has matched.
+ */
+export async function createUpiQrOrder(req, res) {
+  res.json(
+    await walletService.createUpiQrOrder(req.user.id, {
+      amount: Number(req.body?.amount),
+    }),
+  );
+}
+
+export async function verifyUpiQrOrder(req, res) {
+  res.json(
+    await walletService.verifyUpiQrOrder(req.user.id, {
+      walletRequestId: req.body?.walletRequestId,
+    }),
+  );
+}
+
+/**
  * Lightweight config endpoint the frontend hits on the Add-credits
  * modal to decide which tabs to render — exposes the per-gateway
  * enabled flags.
@@ -168,5 +191,6 @@ export async function paymentConfig(_req, res) {
   res.json({
     razorpayEnabled: await walletService.getRazorpayEnabled(),
     cashfreeEnabled: await walletService.getCashfreeEnabled(),
+    upiQrEnabled: walletService.getUpiQrEnabled(),
   });
 }
