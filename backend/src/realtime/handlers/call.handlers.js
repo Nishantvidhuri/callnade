@@ -26,6 +26,10 @@ const CREATOR_REFERRAL_RATE = 0.1;
 const CREATOR_REFERRAL_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
 
 const calls = new Map();
+
+// An unanswered call stops ringing after this long and is recorded as
+// missed, so neither side is left hanging on a call nobody picks up.
+const RING_TIMEOUT_MS = 60_000;
 // callId → { callerId, calleeId, startedAt, connectedAt?, packageId?, perMinuteRate, totalBilled, billInterval? }
 
 const room = (callId) => `call:${callId}`;
@@ -252,6 +256,14 @@ async function endCall(io, callId, reason = 'hangup') {
   // recording the same CallSession twice. Setting `ending` before any
   // await makes subsequent calls bail immediately.
   c.ending = true;
+  if (c.ringTimer) {
+    clearTimeout(c.ringTimer);
+    c.ringTimer = null;
+  }
+  // A call that was never accepted is a missed call, whoever ended it
+  // (caller gave up, ring timeout, or caller disconnected). Declines
+  // keep 'rejected'.
+  if (!c.connectedAt && reason !== 'rejected') reason = 'missed';
   // Stop the per-second ticker first so no more ticks fire after the
   // final flush below.
   if (c.billTimer) {
@@ -301,8 +313,9 @@ async function endCall(io, callId, reason = 'hangup') {
   }
 
   const endedAt = new Date();
-  const durationSec = c.startedAt
-    ? Math.floor((endedAt - new Date(c.startedAt)) / 1000)
+  // Talk time only: from when the callee picked up. Ringing isn't talk.
+  const durationSec = c.connectedAt
+    ? Math.floor((endedAt - new Date(c.connectedAt)) / 1000)
     : 0;
   try {
     await recordSession({
@@ -313,6 +326,7 @@ async function endCall(io, callId, reason = 'hangup') {
       totalBilled: c.totalBilled || 0,
       totalEarned: c.totalEarned || 0,
       startedAt: c.startedAt,
+      connectedAt: c.connectedAt || null,
       endedAt,
       durationSec,
       endReason: reason,
@@ -337,6 +351,21 @@ async function endCall(io, callId, reason = 'hangup') {
 }
 
 export function registerCallHandlers(io, socket) {
+  // Re-deliver calls that are still ringing for this user. Incoming
+  // calls are pushed over the socket, so a callee whose app was closed,
+  // backgrounded or reconnecting when the call started would otherwise
+  // never see it. Runs on every (re)connect.
+  for (const [, c] of calls) {
+    if (
+      String(c.calleeId) === String(socket.user.id) &&
+      !c.connectedAt &&
+      !c.ending &&
+      c.incomingPayload
+    ) {
+      socket.emit('call:incoming', c.incomingPayload);
+    }
+  }
+
   socket.on('call:invite', async ({ toUserId, packageId, callType }, ack) => {
     try {
       if (!toUserId) return ack?.({ error: 'Missing toUserId' });
@@ -401,7 +430,7 @@ export function registerCallHandlers(io, socket) {
       });
       socket.join(room(callId));
 
-      io.to(userRoom(toUserId)).emit('call:incoming', {
+      const incomingPayload = {
         callId,
         from: { id: socket.user.id, username: socket.user.username },
         packageId: pkgId ? String(pkgId) : null,
@@ -409,7 +438,23 @@ export function registerCallHandlers(io, socket) {
         earnRate,
         callerBalance,
         callType: kind,
-      });
+        at: new Date().toISOString(),
+      };
+      const entry = calls.get(callId);
+      entry.incomingPayload = incomingPayload;
+      entry.ringTimer = setTimeout(() => {
+        const cur = calls.get(callId);
+        if (!cur || cur.connectedAt || cur.ending) return;
+        io.to(room(callId)).emit('call:ended', { callId, reason: 'missed' });
+        io.to(userRoom(cur.callerId)).emit('call:ended', { callId, reason: 'missed' });
+        io.to(userRoom(cur.calleeId)).emit('call:ended', { callId, reason: 'missed' });
+        endCall(io, callId, 'missed').catch((err) =>
+          logger.error({ err, callId }, 'ring-timeout endCall failed'),
+        );
+      }, RING_TIMEOUT_MS);
+      entry.ringTimer.unref?.();
+
+      io.to(userRoom(toUserId)).emit('call:incoming', incomingPayload);
       ack?.({ ok: true, callId, perMinuteRate: billRate, callType: kind });
     } catch (err) {
       logger.error({ err }, 'call:invite failed');
@@ -419,7 +464,14 @@ export function registerCallHandlers(io, socket) {
 
   socket.on('call:accept', ({ callId }, ack) => {
     const c = calls.get(callId);
-    if (!c || String(c.calleeId) !== String(socket.user.id)) return ack?.({ error: 'invalid' });
+    if (!c || c.ending || String(c.calleeId) !== String(socket.user.id)) {
+      return ack?.({ error: 'invalid' });
+    }
+    if (c.connectedAt) return ack?.({ ok: true }); // accepted on another device/tab
+    if (c.ringTimer) {
+      clearTimeout(c.ringTimer);
+      c.ringTimer = null;
+    }
     c.connectedAt = new Date();
     socket.join(room(callId));
     io.to(userRoom(c.callerId)).emit('call:accepted', { callId });

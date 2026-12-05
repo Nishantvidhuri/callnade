@@ -14,11 +14,13 @@ const callSessionSchema = new mongoose.Schema(
     // earnings without recomputing from PLATFORM_MARGIN at read time.
     totalEarned: { type: Number, default: 0 },
     startedAt: { type: Date, default: Date.now },
+    // When the callee accepted. null = never answered (missed / declined).
+    connectedAt: { type: Date, default: null },
     endedAt: Date,
     durationSec: Number,
     endReason: {
       type: String,
-      enum: ['hangup', 'rejected', 'missed', 'error', 'insufficient_credits'],
+      enum: ['hangup', 'rejected', 'missed', 'error', 'insufficient_credits', 'peer_disconnected'],
       default: 'hangup',
     },
   },

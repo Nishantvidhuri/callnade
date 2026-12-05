@@ -64,6 +64,9 @@ export async function callHistory(userId, { limit = 50 } = {}) {
         endedAt: s.endedAt,
         durationSec: s.durationSec || 0,
         endReason: s.endReason,
+        // Older rows have no connectedAt; billed > 0 means it connected.
+        connected: !!s.connectedAt || (s.totalBilled || 0) > 0,
+        credits: isCaller ? s.totalBilled || 0 : s.totalEarned || 0,
       };
     }),
   };

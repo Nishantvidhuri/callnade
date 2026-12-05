@@ -16,6 +16,7 @@ const STATUS_LABEL = {
   connected: 'Connected',
   rejected: 'Call declined',
   ended: 'Call ended',
+  missed: 'No answer',
 };
 
 export default function Call() {
@@ -158,8 +159,8 @@ export default function Call() {
       cleanup();
       setTimeout(() => nav('/', { replace: true }), 1500);
     });
-    socket.on('call:ended', () => {
-      setStatus('ended');
+    socket.on('call:ended', ({ reason } = {}) => {
+      setStatus(reason === 'missed' ? 'missed' : 'ended');
       cleanup();
       setTimeout(() => nav('/', { replace: true }), 1200);
     });

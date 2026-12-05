@@ -1,6 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Phone, PhoneOff, Video, Wallet, Clock } from 'lucide-react';
+import {
+  ArrowLeft, Phone, PhoneOff, Video, Wallet, Clock,
+  PhoneIncoming, PhoneOutgoing, PhoneMissed,
+} from 'lucide-react';
 import { useAuthStore } from '../stores/auth.store.js';
 import { useIncomingCallsStore } from '../stores/incomingCalls.store.js';
 import { api } from '../services/api.js';
@@ -186,11 +189,91 @@ export default function Calls() {
               })}
             </ul>
           )}
+
+          <RecentCalls ringingCount={items.length} />
         </div>
       </main>
       <HomeBottomBar />
     </div>
   );
+}
+
+/**
+ * Every call this user made or received, from the server — so missed
+ * calls (rang while the app was closed, or nobody picked up) are never
+ * lost, and the list survives reloads. Refreshes when the ringing list
+ * changes and when any call ends.
+ */
+function RecentCalls({ ringingCount }) {
+  const [rows, setRows] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      api
+        .get('/calls/history')
+        .then((r) => { if (!cancelled) setRows(r.data?.items || []); })
+        .catch(() => { if (!cancelled) setRows((prev) => prev || []); });
+    load();
+    const socket = getSocket();
+    // Give the server a moment to write the session before re-reading.
+    const onEnded = () => setTimeout(load, 800);
+    socket.on('call:ended', onEnded);
+    socket.on('call:rejected', onEnded);
+    return () => {
+      cancelled = true;
+      socket.off('call:ended', onEnded);
+      socket.off('call:rejected', onEnded);
+    };
+  }, [ringingCount]);
+
+  if (!rows || rows.length === 0) return null;
+
+  return (
+    <section className="mt-8">
+      <h2 className="text-sm font-bold uppercase tracking-wide text-neutral-500 mb-2">
+        Recent calls
+      </h2>
+      <ul className="rounded-2xl bg-white border border-neutral-200 divide-y divide-neutral-100 overflow-hidden">
+        {rows.map((r) => {
+          const missed = !r.connected && r.endReason !== 'rejected';
+          const declined = !r.connected && r.endReason === 'rejected';
+          const Icon = missed ? PhoneMissed : r.direction === 'incoming' ? PhoneIncoming : PhoneOutgoing;
+          const label = missed
+            ? r.direction === 'incoming' ? 'Missed call' : 'No answer'
+            : declined
+              ? 'Declined'
+              : `${fmtDuration(r.durationSec)}${r.credits > 0 ? ` · ${Number(r.credits).toFixed(2)} credits` : ''}`;
+          return (
+            <li key={r.id} className="flex items-center gap-3 px-4 py-3">
+              <span
+                className={`w-9 h-9 shrink-0 rounded-full grid place-items-center ${
+                  missed ? 'bg-rose-50 text-rose-600' : 'bg-neutral-100 text-neutral-600'
+                }`}
+              >
+                <Icon size={16} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className={`text-sm font-semibold truncate ${missed ? 'text-rose-600' : 'text-ink'}`}>
+                  {r.peer?.displayName || (r.peer?.username ? `@${r.peer.username}` : 'Unknown')}
+                </p>
+                <p className="text-[11px] text-neutral-500">
+                  {r.direction === 'incoming' ? 'Incoming' : 'Outgoing'} · {label}
+                </p>
+              </div>
+              <span className="text-[11px] text-neutral-400 shrink-0">{relTime(r.startedAt)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function fmtDuration(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  return m > 0 ? `${m}m ${s % 60}s` : `${s}s`;
 }
 
 function EmptyState() {
@@ -217,5 +300,6 @@ function relTime(iso) {
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ago`;
   const h = Math.floor(m / 60);
-  return `${h}h ago`;
+  if (h < 24) return `${h}h ago`;
+  return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
